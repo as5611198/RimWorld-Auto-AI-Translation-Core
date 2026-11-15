@@ -36,7 +36,8 @@ namespace AutoTranslator_Core
         private enum WorkflowModSortField
         {
             ModName,
-            LatestDryRun
+            ReviewDryRun,
+            TranslationDryRun
         }
 
         private enum WorkflowModFilter
@@ -69,6 +70,8 @@ namespace AutoTranslator_Core
         private const int WorkflowReviewActionIndex = 2;
         private const float WorkflowActionGap = 6f;
         private const float WorkflowOptionsRowHeight = 34f;
+        private const float WorkflowSortIconWidth = 22f;
+        private const float WorkflowSortLabelIconGap = 4f;
         private static List<WorkflowModMetadataSnapshot> _workflowModMetadataCache =
             new List<WorkflowModMetadataSnapshot>();
         private static readonly Dictionary<string, ModMetaData> _workflowModsByIdentity =
@@ -258,8 +261,12 @@ namespace AutoTranslator_Core
             const float rowHeight = 39f;
             Rect header = new Rect(rect.x, rect.y, rect.width, headerHeight);
             Widgets.DrawBoxSolid(header, WorkflowUiStyle.Header);
-            float[] widths = GetWorkflowColumnWidths(rect.width - 18f);
-            float x = header.x + 4f;
+            Rect outRect = new Rect(rect.x + 2f, header.yMax, rect.width - 4f, rect.height - headerHeight - 2f);
+            float viewWidth = outRect.width - 16f;
+            string reviewDryRunLabel = WfText("复核试跑", "Review dry run");
+            string translationDryRunLabel = WfText("翻译试跑", "Translation dry run");
+            float[] widths = GetWorkflowColumnWidths(viewWidth - 4f, reviewDryRunLabel, translationDryRunLabel);
+            float x = outRect.x + 4f;
             Text.Font = GameFont.Tiny;
             DrawWorkflowSortHeader(new Rect(x, header.y, widths[0], header.height),
                 WfText("Mod", "Mod"), WorkflowModSortField.ModName);
@@ -274,16 +281,18 @@ namespace AutoTranslator_Core
                 WfText("翻译状态", "Translation"));
             x += widths[3];
             DrawWorkflowSortHeader(new Rect(x, header.y, widths[4], header.height),
-                WfText("最近试跑", "Latest dry run"), WorkflowModSortField.LatestDryRun);
+                reviewDryRunLabel, WorkflowModSortField.ReviewDryRun);
             x += widths[4];
-            Widgets.Label(new Rect(x, header.y + 3f, widths[5], header.height - 3f),
+            DrawWorkflowSortHeader(new Rect(x, header.y, widths[5], header.height),
+                translationDryRunLabel, WorkflowModSortField.TranslationDryRun);
+            x += widths[5];
+            Widgets.Label(new Rect(x, header.y + 3f, widths[6], header.height - 3f),
                 WfText("详情", "Detail"));
             Text.Font = GameFont.Small;
 
             List<WorkflowModSummary> mods = GetFilteredWorkflowMods();
-            Rect outRect = new Rect(rect.x + 2f, header.yMax, rect.width - 4f, rect.height - headerHeight - 2f);
             float viewHeight = Mathf.Max(outRect.height, mods.Count * rowHeight);
-            Rect view = new Rect(0f, 0f, outRect.width - 16f, viewHeight);
+            Rect view = new Rect(0f, 0f, viewWidth, viewHeight);
             float maximumScroll = Mathf.Max(0f, viewHeight - outRect.height);
             _workflowModScroll.y = Mathf.Clamp(_workflowModScroll.y, 0f, maximumScroll);
             bool busy = WorkflowTaskCoordinator.Instance.IsBusy ||
@@ -323,14 +332,13 @@ namespace AutoTranslator_Core
         {
             bool selected = _workflowModSortField == field;
             string arrow = !selected ? "⇅" : _workflowModSortAscending ? "↑" : "↓";
-            const float iconWidth = 22f;
-            const float labelIconGap = 4f;
-            float availableLabelWidth = Mathf.Max(1f, rect.width - iconWidth - labelIconGap - 6f);
+            float availableLabelWidth = Mathf.Max(1f,
+                rect.width - WorkflowSortIconWidth - WorkflowSortLabelIconGap - 6f);
             float labelWidth = Mathf.Min(Text.CalcSize(label).x + 1f, availableLabelWidth);
             Rect labelRect = new Rect(rect.x + 3f, rect.y + 3f,
                 labelWidth, rect.height - 3f);
-            Rect iconRect = new Rect(labelRect.xMax + labelIconGap, rect.y + 1f,
-                iconWidth, rect.height - 2f);
+            Rect iconRect = new Rect(labelRect.xMax + WorkflowSortLabelIconGap, rect.y + 1f,
+                WorkflowSortIconWidth, rect.height - 2f);
             Widgets.Label(labelRect, label);
             Text.Anchor = TextAnchor.MiddleCenter;
             GUI.color = selected ? WorkflowUiStyle.GoodText : WorkflowUiStyle.MutedText;
@@ -382,7 +390,7 @@ namespace AutoTranslator_Core
             if (mod.IsProtectedSystemPackage)
             {
                 Rect protectedState = new Rect(x, row.y + 5f,
-                    widths[1] + widths[2] + widths[3] + widths[4] - 5f, row.height - 10f);
+                    widths[1] + widths[2] + widths[3] + widths[4] + widths[5] - 5f, row.height - 10f);
                 GUI.color = WorkflowUiStyle.MutedText;
                 Widgets.Label(protectedState,
                     string.Equals(mod.PackageId, "brrainz.harmony", StringComparison.OrdinalIgnoreCase)
@@ -416,23 +424,41 @@ namespace AutoTranslator_Core
             x += widths[2];
             DrawWorkflowTranslationStateLines(new Rect(x, row.y + 1f, widths[3] - 3f, row.height - 2f), mod);
             x += widths[3];
-            DryRunReport perMod = null;
-            _workflowUiSnapshot?.LatestDryRun?.ModReports?.TryGetValue(mod.ModIdentity, out perMod);
-            Rect dryRunCell = new Rect(x, row.y + 5f, widths[4] - 3f, 27f);
-            string dryRunText = perMod == null
-                ? WfText("未包含", "Not included")
-                : GetDryRunProtectedBudget(perMod).ToString("N0") + " Token";
-            if (WorkflowUiStyle.Button(dryRunCell, dryRunText, WorkflowButtonStyle.Link,
-                    perMod != null, GameFont.Tiny) && perMod != null)
-                OpenPerModDryRunReport(mod, perMod);
+            DryRunReport perMod = GetPerModDryRun(mod);
+            DrawWorkflowDryRunCell(new Rect(x, row.y + 5f, widths[4] - 3f, 27f),
+                mod, perMod, WorkflowModSortField.ReviewDryRun);
             x += widths[4];
+            DrawWorkflowDryRunCell(new Rect(x, row.y + 5f, widths[5] - 3f, 27f),
+                mod, perMod, WorkflowModSortField.TranslationDryRun);
+            x += widths[5];
             if (WorkflowUiStyle.Button(
-                    new Rect(x + 2f, row.y + 6f, Mathf.Max(44f, widths[5] - 5f), 27f),
+                    new Rect(x + 2f, row.y + 6f, widths[6] - 5f, 27f),
                     WfText("查看", "View"), WorkflowButtonStyle.Link, true, GameFont.Tiny))
             {
                 OpenWorkflowEditorForMod(mod.ModIdentity);
             }
             Text.Font = GameFont.Small;
+        }
+
+        private static void DrawWorkflowDryRunCell(
+            Rect rect, WorkflowModSummary mod, DryRunReport report, WorkflowModSortField field)
+        {
+            long? budget = GetDryRunProtectedBudget(report, field);
+            string label = "—";
+            if (budget.HasValue)
+            {
+                long tokens = budget.Value;
+                label = tokens > 0L && tokens < 1000L
+                    ? "<1k"
+                    : Math.Round(tokens / 1000m, MidpointRounding.AwayFromZero).ToString("0") + "k";
+            }
+            else
+            {
+                TooltipHandler.TipRegion(rect, WfText("没有可用的试跑估算。", "No dry-run estimate available."));
+            }
+
+            if (WorkflowUiStyle.Button(rect, label, WorkflowButtonStyle.Link, report != null, GameFont.Tiny))
+                OpenPerModDryRunReport(mod, report);
         }
 
         private static void HandleWorkflowSelectionGesture(
@@ -1332,21 +1358,30 @@ namespace AutoTranslator_Core
                     WfText("清除所选 Mod 的结果", "Clear selected mod results"))));
         }
 
-        private static float[] GetWorkflowColumnWidths(float width)
+        private static float[] GetWorkflowColumnWidths(
+            float width, string reviewDryRunLabel, string translationDryRunLabel)
         {
+            const float sortIconSpace = WorkflowSortIconWidth + WorkflowSortLabelIconGap;
+            float reviewWidth = Mathf.Max(width * 0.10f,
+                GetWorkflowOptionCaptionWidth(reviewDryRunLabel) + sortIconSpace);
+            float translationWidth = Mathf.Max(width * 0.10f,
+                GetWorkflowOptionCaptionWidth(translationDryRunLabel) + sortIconSpace);
+            float detailWidth = Mathf.Max(50f, width * 0.06f);
+            float statusWidth = Mathf.Max(0f, width - reviewWidth - translationWidth - detailWidth);
             return new[]
             {
-                width * 0.25f, width * 0.22f, width * 0.18f,
-                width * 0.17f, width * 0.12f, width * 0.06f
+                statusWidth * 0.30f, statusWidth * 0.27f, statusWidth * 0.22f,
+                statusWidth * 0.21f, reviewWidth, translationWidth, detailWidth
             };
         }
 
-        private static long GetDryRunProtectedBudget(DryRunReport report)
+        private static long? GetDryRunProtectedBudget(DryRunReport report, WorkflowModSortField field)
         {
-            if (report == null) return 0L;
-            long review = report.AiReview?.TotalTokens ?? 0L;
-            long translation = report.AiTranslation?.TotalTokens ?? 0L;
-            return (long)Math.Ceiling((review + translation) * DryRunReport.BudgetProtectionRatio);
+            if (report == null || report.MissingLocalAnalysis) return null;
+            AiStepEstimate estimate = field == WorkflowModSortField.ReviewDryRun
+                ? report.AiReview
+                : report.AiTranslation;
+            return estimate?.ProtectedBudgetTokens;
         }
 
         private static List<WorkflowModSummary> GetFilteredWorkflowMods()
@@ -1386,15 +1421,17 @@ namespace AutoTranslator_Core
                         (includeDll && mod.DllAnalysis?.Freshness == AnalysisResultFreshness.Failed));
                     break;
             }
-            if (_workflowModSortField == WorkflowModSortField.LatestDryRun)
+            if (_workflowModSortField != WorkflowModSortField.ModName)
             {
-                query = _workflowModSortAscending
-                    ? query.OrderBy(mod => GetPerModDryRun(mod) == null ? 1 : 0)
-                        .ThenBy(mod => GetDryRunProtectedBudget(GetPerModDryRun(mod)))
-                        .ThenBy(mod => mod.DisplayName, StringComparer.CurrentCultureIgnoreCase)
-                    : query.OrderBy(mod => GetPerModDryRun(mod) == null ? 1 : 0)
-                        .ThenByDescending(mod => GetDryRunProtectedBudget(GetPerModDryRun(mod)))
-                        .ThenBy(mod => mod.DisplayName, StringComparer.CurrentCultureIgnoreCase);
+                WorkflowModSortField sortField = _workflowModSortField;
+                var byAvailability = query.Select(mod =>
+                        (Mod: mod, Budget: GetDryRunProtectedBudget(GetPerModDryRun(mod), sortField)))
+                    .OrderBy(entry => !entry.Budget.HasValue);
+                var byBudget = _workflowModSortAscending
+                    ? byAvailability.ThenBy(entry => entry.Budget)
+                    : byAvailability.ThenByDescending(entry => entry.Budget);
+                query = byBudget.ThenBy(entry => entry.Mod.DisplayName, StringComparer.CurrentCultureIgnoreCase)
+                    .Select(entry => entry.Mod);
             }
             else
             {

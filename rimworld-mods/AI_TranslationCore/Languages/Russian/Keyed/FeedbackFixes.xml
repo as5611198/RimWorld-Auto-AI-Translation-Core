@@ -22,17 +22,25 @@
   <ATC_UIManager_UnknownMod>Источник неизвестен</ATC_UIManager_UnknownMod>
   <ATC_UIManager_StatusIgnored>игнорируется</ATC_UIManager_StatusIgnored>
   <ATC_UIManager_StatusPending>не переведено</ATC_UIManager_StatusPending>
+  <ATC_UIManager_StatusNotNeeded>Перевод не нужен</ATC_UIManager_StatusNotNeeded>
+  <ATC_UIManager_StatusAutomatic>Определять автоматически</ATC_UIManager_StatusAutomatic>
+  <ATC_UIManager_StatusFilter>Статус</ATC_UIManager_StatusFilter>
+  <ATC_UIManager_AllStatuses>Все</ATC_UIManager_AllStatuses>
+  <ATC_UIManager_NoMatchingEntries>Подходящих записей нет.</ATC_UIManager_NoMatchingEntries>
   <ATC_UIManager_StatusTranslated>переведено</ATC_UIManager_StatusTranslated>
   <ATC_UIManager_SelectEntry>Выберите перехваченную строку для редактирования.</ATC_UIManager_SelectEntry>
   <ATC_UIManager_Original>Исходный текст</ATC_UIManager_Original>
   <ATC_UIManager_Translation>Перевод</ATC_UIManager_Translation>
   <ATC_UIManager_SourceMod>Исходный мод: {0}</ATC_UIManager_SourceMod>
-  <ATC_UIManager_IgnoreEntry>Никогда не переводить эту строку</ATC_UIManager_IgnoreEntry>
-  <ATC_UIManager_BlockMod>Отключить перевод встроенного UI для этого мода</ATC_UIManager_BlockMod>
+  <ATC_UIManager_IgnoreEntry>Игнорировать</ATC_UIManager_IgnoreEntry>
+  <ATC_UIManager_IgnoreEntryTip>Действует только на эту строку. При игнорировании её сохранённый перевод удаляется. Нажмите ещё раз для отмены.</ATC_UIManager_IgnoreEntryTip>
+  <ATC_UIManager_BlockMod>Выключить перевод интерфейса этого мода</ATC_UIManager_BlockMod>
+  <ATC_UIManager_ModBlocked>Перевод интерфейса этого мода выключен</ATC_UIManager_ModBlocked>
+  <ATC_UIManager_BlockModTip>Пропускает кнопки, меню и подсказки этого мода. При повторном включении сохранённые переводы снова появятся, а оставшийся записанный текст будет переведён.</ATC_UIManager_BlockModTip>
   <ATC_UIManager_Save>Сохранить перевод</ATC_UIManager_Save>
   <ATC_UIManager_Reset>Удалить перевод</ATC_UIManager_Reset>
   <ATC_UIManager_Saved>Перевод интерфейса сохранён и обновлён.</ATC_UIManager_Saved>
-  <ATC_UIManager_InvalidTranslation>Перевод отклонён проверкой безопасности. Сохраните заполнители и используйте выбранный язык.</ATC_UIManager_InvalidTranslation>
+  <ATC_UIManager_InvalidTranslation>Не удалось сохранить этот перевод. Проверьте, что модель вернула пригодный перевод.</ATC_UIManager_InvalidTranslation>
   <ATC_UIManager_OpenFolder>Открыть папку кэша</ATC_UIManager_OpenFolder>
   <ATC_UIManager_OpenFolderFailed>Не удалось открыть папку кэша: {0}</ATC_UIManager_OpenFolderFailed>
   <ATC_UIManager_Refresh>Обновить список</ATC_UIManager_Refresh>

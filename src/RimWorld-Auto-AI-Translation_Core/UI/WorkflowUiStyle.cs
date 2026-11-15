@@ -39,7 +39,8 @@ namespace AutoTranslator_Core
             string label,
             WorkflowButtonStyle style = WorkflowButtonStyle.Quiet,
             bool enabled = true,
-            GameFont font = GameFont.Small)
+            GameFont font = GameFont.Small,
+            Color? labelColor = null)
         {
             enabled &= GUI.enabled;
             Color previousGuiColor = GUI.color;
@@ -99,6 +100,7 @@ namespace AutoTranslator_Core
             if (enabled && Mouse.IsOver(rect))
                 Widgets.DrawHighlight(rect);
 
+            text = labelColor ?? text;
             GUI.color = enabled ? text : new Color(text.r, text.g, text.b, 0.38f);
             SingleLineLabel(new Rect(rect.x + 4f, rect.y + 1f,
                 Mathf.Max(0f, rect.width - 8f), Mathf.Max(0f, rect.height - 2f)),

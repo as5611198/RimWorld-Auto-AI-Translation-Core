@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using UnityEngine;
 using Verse;
 
@@ -13,13 +14,20 @@ namespace AutoTranslator_Core.LegacyInterception
     public sealed class Window_UITranslationManager : Window
     {
         private const float RowHeight = 54f;
+        private const float ButtonHeight = 35f;
+        private const float ButtonGap = 10f;
+        private enum EntryStatus { All, Translated, Pending, Ignored, NoTranslationNeeded }
+
         private List<UITranslationManagedEntry> _allEntries = new List<UITranslationManagedEntry>();
         private List<UITranslationManagedEntry> _displayEntries = new List<UITranslationManagedEntry>();
         private Vector2 _scrollPosition = Vector2.zero;
         private string _searchText = string.Empty;
         private string _packageFilter = string.Empty;
+        private EntryStatus _statusFilter;
         private UITranslationManagedEntry _selected;
         private string _translationDraft = string.Empty;
+        private CancellationTokenSource _translationRequest;
+        private bool _closed;
 
         public override Vector2 InitialSize => new Vector2(1080f, 760f);
 
@@ -34,6 +42,8 @@ namespace AutoTranslator_Core.LegacyInterception
 
         public override void PostClose()
         {
+            _closed = true;
+            CancelDraftTranslation();
             base.PostClose();
             UIInterceptor.FlushCache();
             LoadedModManager.GetMod<AutoTranslatorMod>()?.WriteSettings();
@@ -50,13 +60,14 @@ namespace AutoTranslator_Core.LegacyInterception
                 DrawEntryList(new Rect(0f, 88f, leftWidth, inRect.height - 136f));
                 DrawEditor(new Rect(leftWidth + 18f, 88f, inRect.width - leftWidth - 18f, inRect.height - 136f));
 
-                Rect folderRect = new Rect(0f, inRect.height - 40f, 180f, 35f);
+                float footerY = inRect.height - ButtonHeight - 5f;
+                Rect folderRect = new Rect(0f, footerY, 180f, ButtonHeight);
                 if (WorkflowUiStyle.Button(folderRect, "ATC_UIManager_OpenFolder".Translate())) OpenCacheFolder();
 
-                Rect refreshRect = new Rect(folderRect.xMax + 10f, inRect.height - 40f, 150f, 35f);
+                Rect refreshRect = new Rect(folderRect.xMax + ButtonGap, footerY, 150f, ButtonHeight);
                 if (WorkflowUiStyle.Button(refreshRect, "ATC_UIManager_Refresh".Translate())) RefreshEntries();
 
-                Rect closeRect = new Rect(inRect.width - 140f, inRect.height - 40f, 140f, 35f);
+                Rect closeRect = new Rect(inRect.width - 140f, footerY, 140f, ButtonHeight);
                 if (WorkflowUiStyle.Button(closeRect, "ATC_ContactAuthor_Close".Translate())) Close();
             }
             finally
@@ -73,7 +84,7 @@ namespace AutoTranslator_Core.LegacyInterception
             Widgets.Label(new Rect(0f, 0f, inRect.width, 34f), "ATC_UIManager_Title".Translate());
             Text.Font = GameFont.Small;
 
-            Rect searchRect = new Rect(0f, 42f, inRect.width * 0.58f, 32f);
+            Rect searchRect = new Rect(0f, 42f, inRect.width * 0.43f, 32f);
             string nextSearch = Widgets.TextField(searchRect, _searchText ?? string.Empty);
             if (!string.Equals(nextSearch, _searchText, StringComparison.Ordinal))
             {
@@ -87,14 +98,24 @@ namespace AutoTranslator_Core.LegacyInterception
                 GUI.color = Color.white;
             }
 
-            Rect packageRect = new Rect(searchRect.xMax + 10f, 42f, inRect.width - searchRect.width - 10f, 32f);
+            float statusWidth = Mathf.Min(240f, inRect.width * 0.24f);
+            Rect statusRect = new Rect(inRect.width - statusWidth, searchRect.y, statusWidth, searchRect.height);
+            float packageX = searchRect.xMax + ButtonGap;
+            Rect packageRect = new Rect(packageX, searchRect.y, Mathf.Max(0f, statusRect.x - packageX - ButtonGap), searchRect.height);
             string packageLabel = string.IsNullOrWhiteSpace(_packageFilter)
                 ? "ATC_UIManager_AllMods".Translate().ToString()
                 : GetPackageDisplayName(_packageFilter);
             if (WorkflowUiStyle.LabeledDropdown(packageRect,
-                    AutoTranslatorMod.WfText("来源 Mod", "Source Mod"), packageLabel, 100f))
+                    AutoTranslatorMod.WfText("来源 Mod", "Source Mod"), packageLabel, Mathf.Min(100f, packageRect.width * 0.4f)))
                 ShowPackageFilterMenu();
             TooltipHandler.TipRegion(packageRect, packageLabel);
+
+            string statusCaption = "ATC_UIManager_StatusFilter".Translate();
+            string statusLabel = GetStatusLabel(_statusFilter);
+            if (WorkflowUiStyle.LabeledDropdown(statusRect, statusCaption, statusLabel,
+                    Mathf.Min(WorkflowUiStyle.ButtonWidth(statusCaption), statusRect.width * 0.42f)))
+                ShowStatusFilterMenu();
+            TooltipHandler.TipRegion(statusRect, statusLabel);
         }
 
         private void DrawEntryList(Rect outRect)
@@ -114,19 +135,19 @@ namespace AutoTranslator_Core.LegacyInterception
                 else
                     Widgets.DrawHighlightIfMouseover(row);
 
-                string status = entry.IsIgnored
-                    ? "ATC_UIManager_StatusIgnored".Translate().ToString()
-                    : string.IsNullOrWhiteSpace(entry.Translation)
-                        ? "ATC_UIManager_StatusPending".Translate().ToString()
-                        : "ATC_UIManager_StatusTranslated".Translate().ToString();
+                string status = GetStatusLabel(GetEntryStatus(entry));
                 string packageId = string.IsNullOrWhiteSpace(entry.PackageId)
                     ? "ATC_UIManager_UnknownMod".Translate().ToString()
                     : entry.PackageId;
                 Rect labelRect = row.ContractedBy(5f);
-                Widgets.Label(labelRect, Compact(entry.Original, 68) + "\n<size=10><color=#888888>" + Compact(packageId, 42) + " | " + status + "</color></size>");
+                string statusColor = entry.IsIgnored ? "#FFFFFF" : "#888888";
+                Widgets.Label(labelRect, Compact(entry.Original, 68) + "\n<size=10><color=#888888>" +
+                    Compact(packageId, 42) + " | </color><color=" + statusColor + ">" + status + "</color></size>");
                 if (Widgets.ButtonInvisible(row)) SelectEntry(entry);
                 Widgets.DrawLineHorizontal(row.x, row.yMax - 1f, row.width);
             }
+            if (_displayEntries.Count == 0)
+                Widgets.Label(new Rect(6f, 6f, viewRect.width - 12f, 30f), "ATC_UIManager_NoMatchingEntries".Translate());
             Widgets.EndScrollView();
         }
 
@@ -170,39 +191,184 @@ namespace AutoTranslator_Core.LegacyInterception
                 string.IsNullOrWhiteSpace(packageId) ? "ATC_UIManager_UnknownMod".Translate().ToString() : GetPackageDisplayName(packageId)));
             y += 34f;
 
-            bool ignored = _selected.IsIgnored;
-            Rect ignoredRect = new Rect(content.x, y, content.width, 30f);
-            Widgets.CheckboxLabeled(ignoredRect, "ATC_UIManager_IgnoreEntry".Translate(), ref ignored);
-            if (ignored != _selected.IsIgnored)
-            {
-                UIInterceptor.SetManagedIgnored(_selected.Original, ignored);
-                RefreshEntries(_selected.Original);
-            }
-            y += 38f;
+            string entryStatusCaption = "ATC_UIManager_StatusFilter".Translate();
+            Rect entryStatusRect = new Rect(content.x, y, content.width, ButtonHeight + 4f);
+            if (WorkflowUiStyle.LabeledDropdown(entryStatusRect, entryStatusCaption,
+                    GetStatusLabel(GetEntryStatus(_selected)), WorkflowUiStyle.ButtonWidth(entryStatusCaption),
+                    maximumControlWidth: 180f))
+                ShowEntryStatusMenu(_selected);
+            TooltipHandler.TipRegion(entryStatusRect, AutoTranslatorMod.WfText(
+                "只修改当前这条文字的状态。", "Change the status of the selected text only."));
+            y += ButtonHeight + 8f;
 
             if (!string.IsNullOrWhiteSpace(packageId))
             {
                 bool blocked = AutoTranslatorMod.Settings.IsUiTranslationModBlacklisted(packageId);
-                Rect blockedRect = new Rect(content.x, y, content.width, 30f);
-                Widgets.CheckboxLabeled(blockedRect, "ATC_UIManager_BlockMod".Translate(), ref blocked);
-                if (blocked != AutoTranslatorMod.Settings.IsUiTranslationModBlacklisted(packageId))
+                if (DrawTranslationToggle(new Rect(content.x, y, content.width, ButtonHeight),
+                        "ATC_UIManager_BlockMod".Translate(), "ATC_UIManager_ModBlocked".Translate(),
+                        blocked, "ATC_UIManager_BlockModTip".Translate()))
                 {
-                    AutoTranslatorMod.Settings.SetUiTranslationModBlacklisted(packageId, blocked);
+                    AutoTranslatorMod.Settings.SetUiTranslationModBlacklisted(packageId, !blocked);
                     LoadedModManager.GetMod<AutoTranslatorMod>()?.WriteSettings();
+                    if (blocked) TranslateModEntries(packageId);
                 }
-                y += 38f;
             }
 
-            Rect saveRect = new Rect(content.x, content.yMax - 40f, 150f, 35f);
+            float buttonWidth = Mathf.Clamp((content.width - ButtonGap * 2f) / 3f, 0f, 150f);
+            Rect translateRect = new Rect(content.x, content.yMax - ButtonHeight - 5f, buttonWidth, ButtonHeight);
+            bool translating = _translationRequest != null;
+            bool modelReady = AutoTranslatorAPI.HasUsableWorkflowConfiguration(TranslationTaskTier.Precision);
+            if (WorkflowUiStyle.Button(translateRect,
+                    translating ? AutoTranslatorMod.WfText("翻译中…", "Translating…") : AutoTranslatorMod.WfText("AI 翻译", "AI translate"),
+                    WorkflowButtonStyle.Quiet, !translating && modelReady && !AutoTranslatorSettings.IsCancellationRequested))
+                TranslateSelectedEntry();
+            TooltipHandler.TipRegion(translateRect, !modelReady
+                ? AutoTranslatorMod.WfText("未配置大模型", "No language model configured")
+                : AutoTranslatorSettings.IsCancellationRequested
+                    ? AutoTranslatorMod.WfText("翻译已停止，请先恢复翻译。", "Translation is stopped. Resume it first.")
+                    : AutoTranslatorMod.WfText("翻译选中的原文，成功后自动保存。", "Translate the selected text and save it automatically."));
+
+            Rect saveRect = new Rect(translateRect.xMax + ButtonGap, translateRect.y, buttonWidth, ButtonHeight);
             if (WorkflowUiStyle.Button(saveRect, "ATC_UIManager_Save".Translate(),
                     WorkflowButtonStyle.Primary)) SaveTranslation();
 
-            Rect resetRect = new Rect(saveRect.xMax + 10f, content.yMax - 40f, 150f, 35f);
+            Rect resetRect = new Rect(saveRect.xMax + ButtonGap, translateRect.y, buttonWidth, ButtonHeight);
             if (WorkflowUiStyle.Button(resetRect, "ATC_UIManager_Reset".Translate(), WorkflowButtonStyle.Stop))
             {
+                CancelDraftTranslation();
                 UIInterceptor.RemoveManagedTranslation(_selected.Original);
-                RefreshEntries(_selected.Original);
+                UpdateCurrentEntry();
             }
+        }
+
+        private static bool DrawTranslationToggle(Rect row, string offLabel, string onLabel, bool active, string tooltip)
+        {
+            float width = Mathf.Max(WorkflowUiStyle.ButtonWidth(offLabel), WorkflowUiStyle.ButtonWidth(onLabel));
+            Rect button = new Rect(row.x, row.y, Mathf.Min(row.width, width), row.height);
+            TooltipHandler.TipRegion(button, tooltip);
+            return WorkflowUiStyle.Button(button, active ? onLabel : offLabel,
+                labelColor: active ? Color.white : WorkflowUiStyle.MutedText);
+        }
+
+        private async void TranslateSelectedEntry()
+        {
+            string original = _selected.Original;
+            string initialDraft = _translationDraft;
+            TargetLanguage language = AutoTranslatorMod.Settings.TargetLang;
+            var request = new CancellationTokenSource();
+            _translationRequest = request;
+            string translation = null;
+            string error = null;
+            bool tagsFailed = false;
+            try
+            {
+                translation = await UIInterceptor.TranslateManagedTextAsync(original, language, request.Token)
+                    .ConfigureAwait(false);
+                tagsFailed = translation == null;
+            }
+            catch (OperationCanceledException)
+            {
+                // The window, selection, or translation session changed.
+            }
+            catch (Exception ex)
+            {
+                AutoTranslatorSettings.AddWarningLog("UI 单条 AI 翻译失败（" + ex.GetType().Name + "）。");
+                error = AutoTranslatorMod.WfText("这次没拿到译文，请稍后再试。", "No translation came back. Try again later.");
+            }
+
+            ATC_Dispatcher.RunOnMainThread(() =>
+            {
+                try
+                {
+                    if (!ReferenceEquals(_translationRequest, request)) return;
+                    _translationRequest = null;
+                    if (request.IsCancellationRequested || AutoTranslatorSettings.IsCancellationRequested ||
+                        language != AutoTranslatorMod.Settings.TargetLang) return;
+                    if (tagsFailed)
+                    {
+                        UpdateCurrentEntry(keepDraft: true);
+                        error = AutoTranslatorMod.WfText("AI 改动了原文的颜色或排版，这次没保存。",
+                            "The AI changed the original formatting, so the translation was not saved.");
+                    }
+                    if (error == null && string.Equals(translation, original, StringComparison.Ordinal))
+                        error = AutoTranslatorMod.WfText("模型把原文发回来了，没有翻译。",
+                            "The AI sent back the original text without translating it.");
+                    if (error == null && translation != null)
+                    {
+                        bool keepDraft = !string.Equals(initialDraft, _translationDraft, StringComparison.Ordinal);
+                        if (UIInterceptor.TrySetManualTranslation(original, translation, out error))
+                        {
+                            UpdateCurrentEntry(keepDraft);
+                            Messages.Message("ATC_UIManager_Saved".Translate(), MessageTypeDefOf.PositiveEvent, false);
+                        }
+                        else if (!keepDraft)
+                            _translationDraft = translation;
+                    }
+                    if (error != null)
+                        Messages.Message(error, MessageTypeDefOf.RejectInput, false);
+                }
+                finally
+                {
+                    request.Dispose();
+                }
+            });
+        }
+
+        private async void TranslateModEntries(string packageId)
+        {
+            if (!AutoTranslatorAPI.HasUsableWorkflowConfiguration(TranslationTaskTier.Precision) ||
+                AutoTranslatorSettings.IsCancellationRequested)
+            {
+                Messages.Message(AutoTranslatorMod.WfText("已开启此 Mod 的界面翻译，当前无法调用模型。",
+                    "UI translation is on for this mod. The model is currently unavailable."), MessageTypeDefOf.RejectInput, false);
+                return;
+            }
+
+            string modName = GetPackageDisplayName(packageId);
+            TargetLanguage language = AutoTranslatorMod.Settings.TargetLang;
+            Messages.Message(AutoTranslatorMod.WfText($"正在补译 {modName} 的界面文字。",
+                $"Translating remaining UI text for {modName}."), MessageTypeDefOf.NeutralEvent, false);
+            try
+            {
+                var result = await UIInterceptor.TranslateManagedModAsync(packageId).ConfigureAwait(false);
+                ATC_Dispatcher.RunOnMainThread(() =>
+                {
+                    if (language != AutoTranslatorMod.Settings.TargetLang) return;
+                    if (!_closed) UpdateModEntries(packageId);
+                    string message = result.Saved == 0 && result.Unchanged == 0 && result.Failed == 0
+                        ? AutoTranslatorMod.WfText($"{modName} 没有需要补译的已记录界面文字。",
+                            $"No recorded UI text needs translation for {modName}.")
+                        : AutoTranslatorMod.WfText($"{modName} 界面补译结束。已保存 {result.Saved} 条，模型原样返回 {result.Unchanged} 条，校验未通过 {result.Failed} 条。",
+                            $"UI translation finished for {modName}. Saved {result.Saved}, unchanged {result.Unchanged}, failed checks {result.Failed}.");
+                    Messages.Message(message, MessageTypeDefOf.NeutralEvent, false);
+                });
+            }
+            catch (OperationCanceledException)
+            {
+                ATC_Dispatcher.RunOnMainThread(() =>
+                {
+                    if (!_closed && language == AutoTranslatorMod.Settings.TargetLang)
+                        UpdateModEntries(packageId);
+                });
+            }
+            catch (Exception ex)
+            {
+                AutoTranslatorSettings.AddWarningLog("Mod 界面补译中断（" + ex.GetType().Name + "）。");
+                ATC_Dispatcher.RunOnMainThread(() =>
+                {
+                    if (language != AutoTranslatorMod.Settings.TargetLang) return;
+                    if (!_closed) UpdateModEntries(packageId);
+                    Messages.Message(AutoTranslatorMod.WfText($"{modName} 的界面补译中断，请查看运行日志。",
+                        $"UI translation stopped for {modName}. Check the runtime log."), MessageTypeDefOf.RejectInput, false);
+                });
+            }
+        }
+
+        private void CancelDraftTranslation()
+        {
+            CancellationTokenSource request = _translationRequest;
+            _translationRequest = null;
+            request?.Cancel();
         }
 
         private void SaveTranslation()
@@ -214,22 +380,49 @@ namespace AutoTranslator_Core.LegacyInterception
                 return;
             }
             Messages.Message("ATC_UIManager_Saved".Translate(), MessageTypeDefOf.PositiveEvent, false);
-            RefreshEntries(_selected.Original);
+            CancelDraftTranslation();
+            UpdateCurrentEntry();
         }
 
         private void SelectEntry(UITranslationManagedEntry entry)
         {
+            CancelDraftTranslation();
             _selected = entry;
-            _translationDraft = string.IsNullOrWhiteSpace(entry.Translation) ? entry.Original : entry.Translation;
+            _translationDraft = GetSavedDraft(entry);
         }
 
-        private void RefreshEntries(string reselectOriginal = null)
+        private void RefreshEntries(bool retainEditor = false)
         {
-            string selectedOriginal = reselectOriginal ?? _selected?.Original;
+            if (!retainEditor) CancelDraftTranslation();
+            string selectedOriginal = _selected?.Original;
+            bool keepDraft = retainEditor && _selected != null &&
+                !string.Equals(_translationDraft, GetSavedDraft(_selected), StringComparison.Ordinal);
             _allEntries = UIInterceptor.GetManagedEntries();
-            RebuildDisplayEntries();
             _selected = _allEntries.FirstOrDefault(entry => string.Equals(entry.Original, selectedOriginal, StringComparison.Ordinal));
-            if (_selected != null) _translationDraft = string.IsNullOrWhiteSpace(_selected.Translation) ? _selected.Original : _selected.Translation;
+            if (!keepDraft) _translationDraft = GetSavedDraft(_selected);
+            RebuildDisplayEntries();
+        }
+
+        private void UpdateCurrentEntry(bool keepDraft = false)
+        {
+            if (_selected == null) return;
+            UIInterceptor.UpdateManagedEntry(_selected);
+            if (!keepDraft) _translationDraft = GetSavedDraft(_selected);
+        }
+
+        private void UpdateModEntries(string packageId)
+        {
+            bool keepDraft = _selected != null &&
+                !string.Equals(_translationDraft, GetSavedDraft(_selected), StringComparison.Ordinal);
+            foreach (UITranslationManagedEntry entry in _allEntries)
+                if (string.Equals(entry.PackageId, packageId, StringComparison.OrdinalIgnoreCase))
+                    UIInterceptor.UpdateManagedEntry(entry);
+            if (!keepDraft) _translationDraft = GetSavedDraft(_selected);
+        }
+
+        private static string GetSavedDraft(UITranslationManagedEntry entry)
+        {
+            return string.IsNullOrWhiteSpace(entry?.Translation) ? entry?.Original ?? string.Empty : entry.Translation;
         }
 
         private void RebuildDisplayEntries()
@@ -237,24 +430,89 @@ namespace AutoTranslator_Core.LegacyInterception
             string search = (_searchText ?? string.Empty).Trim();
             _displayEntries = _allEntries.Where(entry =>
                 (string.IsNullOrWhiteSpace(_packageFilter) || string.Equals(entry.PackageId, _packageFilter, StringComparison.OrdinalIgnoreCase)) &&
+                (_statusFilter == EntryStatus.All || GetEntryStatus(entry) == _statusFilter) &&
                 (search.Length == 0 ||
                  (entry.Original ?? string.Empty).IndexOf(search, StringComparison.OrdinalIgnoreCase) >= 0 ||
                  (entry.Translation ?? string.Empty).IndexOf(search, StringComparison.OrdinalIgnoreCase) >= 0 ||
                  (entry.PackageId ?? string.Empty).IndexOf(search, StringComparison.OrdinalIgnoreCase) >= 0))
                 .ToList();
+            if (_selected != null && !_displayEntries.Contains(_selected))
+            {
+                CancelDraftTranslation();
+                _selected = null;
+                _translationDraft = string.Empty;
+            }
             _scrollPosition = Vector2.zero;
+        }
+
+        private static EntryStatus GetEntryStatus(UITranslationManagedEntry entry)
+        {
+            if (entry.IsMarkedNoTranslationNeeded) return EntryStatus.NoTranslationNeeded;
+            if (entry.IsIgnored) return EntryStatus.Ignored;
+            if (!string.IsNullOrWhiteSpace(entry.Translation)) return EntryStatus.Translated;
+            return entry.IsAlreadyTargetLanguage ? EntryStatus.NoTranslationNeeded : EntryStatus.Pending;
+        }
+
+        private void ShowEntryStatusMenu(UITranslationManagedEntry entry)
+        {
+            var options = new List<FloatMenuOption>
+            {
+                new FloatMenuOption("ATC_UIManager_StatusAutomatic".Translate(),
+                    () => ChangeEntryStatus(entry.Original, UITranslationStatusOverride.Automatic))
+            };
+            if (string.IsNullOrWhiteSpace(entry.Translation))
+                options.Add(new FloatMenuOption(GetStatusLabel(EntryStatus.Pending),
+                    () => ChangeEntryStatus(entry.Original, UITranslationStatusOverride.Pending)));
+            options.Add(new FloatMenuOption(GetStatusLabel(EntryStatus.NoTranslationNeeded),
+                () => ChangeEntryStatus(entry.Original, UITranslationStatusOverride.NoTranslationNeeded)));
+            options.Add(new FloatMenuOption(GetStatusLabel(EntryStatus.Ignored),
+                () => ChangeEntryStatus(entry.Original, UITranslationStatusOverride.Ignored)));
+            Find.WindowStack.Add(new FloatMenu(options));
+        }
+
+        private void ChangeEntryStatus(string original, UITranslationStatusOverride status)
+        {
+            CancelDraftTranslation();
+            UIInterceptor.SetManagedStatus(original, status);
+            UpdateCurrentEntry(keepDraft: true);
+        }
+
+        private static string GetStatusLabel(EntryStatus status)
+        {
+            switch (status)
+            {
+                case EntryStatus.Translated: return "ATC_UIManager_StatusTranslated".Translate();
+                case EntryStatus.Pending: return "ATC_UIManager_StatusPending".Translate();
+                case EntryStatus.Ignored: return "ATC_UIManager_StatusIgnored".Translate();
+                case EntryStatus.NoTranslationNeeded: return "ATC_UIManager_StatusNotNeeded".Translate();
+                default: return "ATC_UIManager_AllStatuses".Translate();
+            }
+        }
+
+        private void ShowStatusFilterMenu()
+        {
+            var options = new List<FloatMenuOption>();
+            foreach (EntryStatus status in Enum.GetValues(typeof(EntryStatus)))
+            {
+                options.Add(new FloatMenuOption(GetStatusLabel(status), () =>
+                {
+                    _statusFilter = status;
+                    RefreshEntries(retainEditor: true);
+                }));
+            }
+            Find.WindowStack.Add(new FloatMenu(options));
         }
 
         private void ShowPackageFilterMenu()
         {
             var options = new List<FloatMenuOption>
             {
-                new FloatMenuOption("ATC_UIManager_AllMods".Translate(), () => { _packageFilter = string.Empty; RebuildDisplayEntries(); })
+                new FloatMenuOption("ATC_UIManager_AllMods".Translate(), () => { _packageFilter = string.Empty; RefreshEntries(retainEditor: true); })
             };
             foreach (string packageId in _allEntries.Select(entry => entry.PackageId).Where(id => !string.IsNullOrWhiteSpace(id)).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(GetPackageDisplayName, StringComparer.OrdinalIgnoreCase))
             {
                 string captured = packageId;
-                options.Add(new FloatMenuOption(GetPackageDisplayName(captured), () => { _packageFilter = captured; RebuildDisplayEntries(); }));
+                options.Add(new FloatMenuOption(GetPackageDisplayName(captured), () => { _packageFilter = captured; RefreshEntries(retainEditor: true); }));
             }
             Find.WindowStack.Add(new FloatMenu(options));
         }

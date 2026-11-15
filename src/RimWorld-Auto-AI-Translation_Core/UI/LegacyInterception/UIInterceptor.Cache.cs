@@ -62,7 +62,7 @@ namespace AutoTranslator_Core.LegacyInterception
 
                             string cleanOriginal = GetTranslationLookupText(original);
                             string cleanStoredValue = GetTranslationLookupText(kvp.Value);
-                            if (!ShouldLoadCachedText(original) || ShouldSkipUITranslationText(cleanStoredValue))
+                            if (!ShouldLoadCachedText(original) || ShouldSkipSavedUITranslation(cleanOriginal, cleanStoredValue))
                             {
                                 if (!string.IsNullOrWhiteSpace(cleanOriginal)) RememberIgnored(cleanOriginal);
                                 droppedUnsafeEntries = true;
@@ -111,7 +111,6 @@ namespace AutoTranslator_Core.LegacyInterception
                 foreach (string key in loaded)
                 {
                     if (string.IsNullOrWhiteSpace(key)) continue;
-                    if (IgnoredCache.Count >= MaxIgnoredCacheSize) break;
 
                     if (TryGetOriginalTextFromCacheKey(key, out string original, out TargetLanguage? keyLanguage) &&
                         (!keyLanguage.HasValue || keyLanguage.Value == AutoTranslatorMod.Settings.TargetLang))
@@ -186,7 +185,6 @@ namespace AutoTranslator_Core.LegacyInterception
                     var keys = merged.Keys
                         .Where(k => !string.IsNullOrWhiteSpace(k))
                         .OrderBy(k => k, StringComparer.Ordinal)
-                        .Take(MaxIgnoredCacheSize)
                         .ToList();
 
                     string json = JsonConvert.SerializeObject(keys, Formatting.Indented);
@@ -355,6 +353,7 @@ namespace AutoTranslator_Core.LegacyInterception
                 {
                     SaveSourceOwners();
                 }
+                SaveManagedStatusOverrides();
             }
         }
 
@@ -418,7 +417,7 @@ namespace AutoTranslator_Core.LegacyInterception
         // EN: This method checks is ignored.
         public static bool IsIgnored(string text)
         {
-            return IgnoredCache.ContainsKey(BuildCacheKey(GetTranslationLookupText(text)));
+            return SuppressesUITranslation(BuildCacheKey(GetTranslationLookupText(text)));
         }
 
         public static void PrepareForLanguageChange()
@@ -501,6 +500,7 @@ namespace AutoTranslator_Core.LegacyInterception
 
             string lookupText = GetTranslationLookupText(text);
             string cacheKey = BuildCacheKey(lookupText);
+            if (SuppressesUITranslation(cacheKey)) return false;
             if (Cache.TryGetValue(cacheKey, out translated))
             {
                 if (TryNormalizeCachedTranslation(cacheKey, lookupText, translated, out translated))
@@ -676,7 +676,7 @@ namespace AutoTranslator_Core.LegacyInterception
             }
 
             normalized = LanguageDetector.NormalizeChineseVariant(normalized, AutoTranslatorMod.Settings.TargetLang);
-            if (ShouldSkipUITranslationText(normalized))
+            if (ShouldSkipSavedUITranslation(original, normalized))
             {
                 Cache.TryRemove(cacheKey, out _);
                 RememberIgnored(original);
@@ -719,13 +719,15 @@ namespace AutoTranslator_Core.LegacyInterception
         private static void RememberIgnored(string text)
         {
             if (IgnoredCache.Count < MaxIgnoredCacheSize)
-            {
-                string cacheKey = BuildCacheKey(GetTranslationLookupText(text));
-                if (IgnoredCache.TryAdd(cacheKey, true))
-                {
-                    MarkIgnoredCacheDirty();
-                }
-            }
+                RememberIgnoredKey(BuildCacheKey(GetTranslationLookupText(text)));
+        }
+
+        private static bool RememberIgnoredKey(string cacheKey)
+        {
+            if (HasManagedStatus(cacheKey, UITranslationStatusOverride.NoTranslationNeeded)) return false;
+            if (!IgnoredCache.TryAdd(cacheKey, true)) return false;
+            MarkIgnoredCacheDirty();
+            return true;
         }
 
         private static void MarkCacheDirty()
@@ -747,7 +749,7 @@ namespace AutoTranslator_Core.LegacyInterception
         {
             lock (_cachePersistenceLock)
             {
-                if (!_cacheDirty && !_ignoredCacheDirty && !_sourceOwnersDirty) return;
+                if (!_cacheDirty && !_ignoredCacheDirty && !_sourceOwnersDirty && !_managedStatusDirty) return;
 
                 long last = System.Threading.Interlocked.Read(ref _lastCacheSaveTicks);
                 if (!force && DateTime.UtcNow.Ticks - last < TimeSpan.FromSeconds(10).Ticks) return;
@@ -755,6 +757,7 @@ namespace AutoTranslator_Core.LegacyInterception
                 if (_cacheDirty) SaveCache();
                 if (_ignoredCacheDirty) SaveIgnoredCache();
                 if (_sourceOwnersDirty) SaveSourceOwners();
+                SaveManagedStatusOverrides();
             }
         }
 
@@ -772,6 +775,8 @@ namespace AutoTranslator_Core.LegacyInterception
                 Cache.Clear();
                 IgnoredCache.Clear();
                 SourceOwners.Clear();
+                ManagedStatusOverrides.Clear();
+                _managedStatusDirty = true;
                 FastBypassDecisionCache.Clear();
                 TextDecisionCache.Clear();
                 ClearRenderDecisionCache();
@@ -801,6 +806,8 @@ namespace AutoTranslator_Core.LegacyInterception
                     {
                         File.Delete(SourceOwnersFilePath);
                     }
+                    if (File.Exists(ManagedStatusFilePath)) File.Delete(ManagedStatusFilePath);
+                    _managedStatusDirty = false;
                 }
                 catch (Exception ex)
                 {
@@ -811,6 +818,11 @@ namespace AutoTranslator_Core.LegacyInterception
             Verse.Log.Message("[AutoTranslationCore] 🔄 " + "ATC_Log_UICacheClearedFull".Translate());
         }
 
+
+        internal static void InvalidateRuntimeRenderDecisions()
+        {
+            ClearRenderDecisionCache();
+        }
 
         // 這個方法負責處理 Refresh執行期UICache 相關流程。
         // EN: This method handles refresh runtime UI cache.

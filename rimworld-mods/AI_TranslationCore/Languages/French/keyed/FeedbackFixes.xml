@@ -22,17 +22,25 @@
   <ATC_UIManager_UnknownMod>Source inconnue</ATC_UIManager_UnknownMod>
   <ATC_UIManager_StatusIgnored>ignoré</ATC_UIManager_StatusIgnored>
   <ATC_UIManager_StatusPending>non traduit</ATC_UIManager_StatusPending>
+  <ATC_UIManager_StatusNotNeeded>Traduction inutile</ATC_UIManager_StatusNotNeeded>
+  <ATC_UIManager_StatusAutomatic>Détection automatique</ATC_UIManager_StatusAutomatic>
+  <ATC_UIManager_StatusFilter>État</ATC_UIManager_StatusFilter>
+  <ATC_UIManager_AllStatuses>Tous</ATC_UIManager_AllStatuses>
+  <ATC_UIManager_NoMatchingEntries>Aucune entrée correspondante.</ATC_UIManager_NoMatchingEntries>
   <ATC_UIManager_StatusTranslated>traduit</ATC_UIManager_StatusTranslated>
   <ATC_UIManager_SelectEntry>Sélectionnez un texte intercepté à modifier.</ATC_UIManager_SelectEntry>
   <ATC_UIManager_Original>Texte original</ATC_UIManager_Original>
   <ATC_UIManager_Translation>Traduction</ATC_UIManager_Translation>
   <ATC_UIManager_SourceMod>Mod source : {0}</ATC_UIManager_SourceMod>
-  <ATC_UIManager_IgnoreEntry>Ne jamais traduire ce texte</ATC_UIManager_IgnoreEntry>
-  <ATC_UIManager_BlockMod>Désactiver la traduction d'interface pour ce mod</ATC_UIManager_BlockMod>
+  <ATC_UIManager_IgnoreEntry>Ignorer</ATC_UIManager_IgnoreEntry>
+  <ATC_UIManager_IgnoreEntryTip>Seule cette entrée est concernée. L’ignorer supprime sa traduction enregistrée. Cliquez de nouveau pour annuler.</ATC_UIManager_IgnoreEntryTip>
+  <ATC_UIManager_BlockMod>Désactiver la traduction d’interface de ce mod</ATC_UIManager_BlockMod>
+  <ATC_UIManager_ModBlocked>Traduction d’interface désactivée pour ce mod</ATC_UIManager_ModBlocked>
+  <ATC_UIManager_BlockModTip>Ignore les boutons, menus et infobulles de ce mod. La réactivation rétablit les traductions enregistrées et traduit les textes recensés restants.</ATC_UIManager_BlockModTip>
   <ATC_UIManager_Save>Enregistrer</ATC_UIManager_Save>
   <ATC_UIManager_Reset>Supprimer la traduction</ATC_UIManager_Reset>
   <ATC_UIManager_Saved>Traduction enregistrée et actualisée.</ATC_UIManager_Saved>
-  <ATC_UIManager_InvalidTranslation>La traduction a été refusée. Conservez les paramètres de remplacement et utilisez la langue cible sélectionnée.</ATC_UIManager_InvalidTranslation>
+  <ATC_UIManager_InvalidTranslation>Impossible d’enregistrer ce texte. Vérifiez que le modèle a renvoyé une traduction utilisable.</ATC_UIManager_InvalidTranslation>
   <ATC_UIManager_OpenFolder>Ouvrir le dossier du cache</ATC_UIManager_OpenFolder>
   <ATC_UIManager_OpenFolderFailed>Impossible d'ouvrir le dossier du cache : {0}</ATC_UIManager_OpenFolderFailed>
   <ATC_UIManager_Refresh>Actualiser la liste</ATC_UIManager_Refresh>

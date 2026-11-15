@@ -22,17 +22,25 @@
   <ATC_UIManager_UnknownMod>無法辨識來源</ATC_UIManager_UnknownMod>
   <ATC_UIManager_StatusIgnored>已忽略</ATC_UIManager_StatusIgnored>
   <ATC_UIManager_StatusPending>尚未翻譯</ATC_UIManager_StatusPending>
+  <ATC_UIManager_StatusNotNeeded>無需翻譯</ATC_UIManager_StatusNotNeeded>
+  <ATC_UIManager_StatusAutomatic>自動判斷</ATC_UIManager_StatusAutomatic>
+  <ATC_UIManager_StatusFilter>狀態</ATC_UIManager_StatusFilter>
+  <ATC_UIManager_AllStatuses>全部</ATC_UIManager_AllStatuses>
+  <ATC_UIManager_NoMatchingEntries>沒有符合條件的項目。</ATC_UIManager_NoMatchingEntries>
   <ATC_UIManager_StatusTranslated>已翻譯</ATC_UIManager_StatusTranslated>
   <ATC_UIManager_SelectEntry>請選擇一筆攔截文字進行編輯。</ATC_UIManager_SelectEntry>
   <ATC_UIManager_Original>原文</ATC_UIManager_Original>
   <ATC_UIManager_Translation>翻譯</ATC_UIManager_Translation>
   <ATC_UIManager_SourceMod>來源模組：{0}</ATC_UIManager_SourceMod>
-  <ATC_UIManager_IgnoreEntry>永遠不要翻譯這段文字</ATC_UIManager_IgnoreEntry>
-  <ATC_UIManager_BlockMod>停用此模組的硬編碼 UI 翻譯</ATC_UIManager_BlockMod>
+  <ATC_UIManager_IgnoreEntry>忽略</ATC_UIManager_IgnoreEntry>
+  <ATC_UIManager_IgnoreEntryTip>只影響這一筆。忽略會移除這筆已儲存的譯文，再點一次可取消忽略。</ATC_UIManager_IgnoreEntryTip>
+  <ATC_UIManager_BlockMod>關閉此 Mod 的介面翻譯</ATC_UIManager_BlockMod>
+  <ATC_UIManager_ModBlocked>此 Mod 的介面翻譯已關閉</ATC_UIManager_ModBlocked>
+  <ATC_UIManager_BlockModTip>關閉後，介面攔截會略過此 Mod 的按鈕、選單和滑鼠提示。重新開啟會恢復已儲存的譯文，並補譯已記錄的未翻譯文字。</ATC_UIManager_BlockModTip>
   <ATC_UIManager_Save>儲存翻譯</ATC_UIManager_Save>
   <ATC_UIManager_Reset>移除翻譯</ATC_UIManager_Reset>
   <ATC_UIManager_Saved>UI 翻譯已儲存並立即刷新。</ATC_UIManager_Saved>
-  <ATC_UIManager_InvalidTranslation>翻譯未通過安全檢查。請保留原文中的 Placeholder，並使用目前選擇的目標語言。</ATC_UIManager_InvalidTranslation>
+  <ATC_UIManager_InvalidTranslation>這次沒儲存。你可以在右側修改譯文，再點儲存。</ATC_UIManager_InvalidTranslation>
   <ATC_UIManager_OpenFolder>開啟快取資料夾</ATC_UIManager_OpenFolder>
   <ATC_UIManager_OpenFolderFailed>無法開啟快取資料夾：{0}</ATC_UIManager_OpenFolderFailed>
   <ATC_UIManager_Refresh>重新整理</ATC_UIManager_Refresh>

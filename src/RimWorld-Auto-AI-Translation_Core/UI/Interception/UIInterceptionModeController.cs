@@ -66,7 +66,7 @@ namespace AutoTranslator_Core
 
         internal static void RefreshLegacyRenderCache()
         {
-            if (_legacyInitialized) LegacyInterception.UIInterceptor.RefreshRuntimeUICache();
+            if (_legacyInitialized) LegacyInterception.UIInterceptor.InvalidateRuntimeRenderDecisions();
         }
 
         internal static void PrepareForLanguageChange()

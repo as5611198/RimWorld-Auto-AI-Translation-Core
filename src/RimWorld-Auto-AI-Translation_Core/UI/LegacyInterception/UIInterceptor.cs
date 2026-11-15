@@ -33,6 +33,7 @@ namespace AutoTranslator_Core.LegacyInterception
         // 這個欄位保存 Ignored快取File路徑 的執行狀態或快取資料。
         // EN: This field stores ignored cache file path runtime state or cached data.
         private static readonly string IgnoredCacheFilePath;
+        private static readonly string ManagedStatusFilePath;
         private static readonly string SourceOwnersFilePath;
         // 這個常數定義 MaxQueuedTranslations 的固定值。
         // EN: This constant defines the fixed value for max queued translations.
@@ -135,7 +136,9 @@ namespace AutoTranslator_Core.LegacyInterception
         {
             CacheFilePath = Path.Combine(AutoTranslatorScanner.GetLocalPackPath(), "UI_Hardcoded_Cache.json");
             IgnoredCacheFilePath = Path.Combine(AutoTranslatorScanner.GetLocalPackPath(), "UI_Hardcoded_Ignored.json");
+            ManagedStatusFilePath = Path.Combine(AutoTranslatorScanner.GetLocalPackPath(), "UI_Hardcoded_Status.json");
             SourceOwnersFilePath = Path.Combine(AutoTranslatorScanner.GetLocalPackPath(), "UI_Hardcoded_Owners.json");
+            LoadManagedStatusOverrides();
             LoadCache();
             LoadIgnoredCache();
             LoadSourceOwners();

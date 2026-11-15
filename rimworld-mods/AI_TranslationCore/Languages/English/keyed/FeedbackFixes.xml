@@ -22,17 +22,25 @@
   <ATC_UIManager_UnknownMod>Unknown source</ATC_UIManager_UnknownMod>
   <ATC_UIManager_StatusIgnored>ignored</ATC_UIManager_StatusIgnored>
   <ATC_UIManager_StatusPending>not translated</ATC_UIManager_StatusPending>
+  <ATC_UIManager_StatusNotNeeded>Translation not needed</ATC_UIManager_StatusNotNeeded>
+  <ATC_UIManager_StatusAutomatic>Detect automatically</ATC_UIManager_StatusAutomatic>
+  <ATC_UIManager_StatusFilter>Status</ATC_UIManager_StatusFilter>
+  <ATC_UIManager_AllStatuses>All</ATC_UIManager_AllStatuses>
+  <ATC_UIManager_NoMatchingEntries>No matching entries.</ATC_UIManager_NoMatchingEntries>
   <ATC_UIManager_StatusTranslated>translated</ATC_UIManager_StatusTranslated>
   <ATC_UIManager_SelectEntry>Select an intercepted string to edit it.</ATC_UIManager_SelectEntry>
   <ATC_UIManager_Original>Original text</ATC_UIManager_Original>
   <ATC_UIManager_Translation>Translation</ATC_UIManager_Translation>
   <ATC_UIManager_SourceMod>Source mod: {0}</ATC_UIManager_SourceMod>
-  <ATC_UIManager_IgnoreEntry>Never translate this string</ATC_UIManager_IgnoreEntry>
-  <ATC_UIManager_BlockMod>Disable hardcoded UI translation for this mod</ATC_UIManager_BlockMod>
+  <ATC_UIManager_IgnoreEntry>Ignore</ATC_UIManager_IgnoreEntry>
+  <ATC_UIManager_IgnoreEntryTip>Affects this entry only. Ignoring it removes its saved translation. Click again to stop ignoring it.</ATC_UIManager_IgnoreEntryTip>
+  <ATC_UIManager_BlockMod>Turn off UI translation for this mod</ATC_UIManager_BlockMod>
+  <ATC_UIManager_ModBlocked>UI translation off for this mod</ATC_UIManager_ModBlocked>
+  <ATC_UIManager_BlockModTip>Skip this mod's buttons, menus, and tooltips in UI interception. Turning it back on restores saved translations and translates remaining recorded text.</ATC_UIManager_BlockModTip>
   <ATC_UIManager_Save>Save translation</ATC_UIManager_Save>
   <ATC_UIManager_Reset>Remove translation</ATC_UIManager_Reset>
   <ATC_UIManager_Saved>UI translation saved and refreshed.</ATC_UIManager_Saved>
-  <ATC_UIManager_InvalidTranslation>The translation was rejected. Keep the original placeholders and enter text in the selected target language.</ATC_UIManager_InvalidTranslation>
+  <ATC_UIManager_InvalidTranslation>The translation was not saved. You can edit it on the right and save again.</ATC_UIManager_InvalidTranslation>
   <ATC_UIManager_OpenFolder>Open cache folder</ATC_UIManager_OpenFolder>
   <ATC_UIManager_OpenFolderFailed>Could not open the cache folder: {0}</ATC_UIManager_OpenFolderFailed>
   <ATC_UIManager_Refresh>Refresh list</ATC_UIManager_Refresh>

@@ -2,6 +2,7 @@
 using Newtonsoft.Json.Linq;
 using System;
 using System.Linq;
+using System.Text.RegularExpressions;
 // 這個檔案負責 UI 文字安全檢查。
 // EN: This file checks whether UI text is safe to translate.
 
@@ -11,6 +12,9 @@ namespace AutoTranslator_Core.LegacyInterception
     // EN: This class manages the main workflow and state for UIInterceptor.
     public static partial class UIInterceptor
     {
+        private const string UIFormattingTagPattern = @"</?[a-zA-Z][a-zA-Z0-9-]*(?:=[^<>\r\n]*|[ \t]+[^<>\r\n]*)?/?>";
+        private static readonly Regex UIFormattingTagRegex = new Regex(UIFormattingTagPattern, RegexOptions.Compiled);
+
         // 這個結構保存 UITranslationTextContext 所需的資料欄位。
         // EN: This struct stores data used by UITranslationTextContext.
         private struct UITranslationTextContext
@@ -118,7 +122,9 @@ namespace AutoTranslator_Core.LegacyInterception
             }
             else
             {
-                shouldIntercept = !ShouldSkipUITranslationSourceText(context.TranslationText);
+                shouldIntercept = HasManagedStatus(decisionKey, UITranslationStatusOverride.Pending)
+                    ? !ShouldSkipUITranslationText(context.TranslationText)
+                    : !ShouldSkipUITranslationSourceText(context.TranslationText);
             }
 
             RememberTextDecision(decisionKey, shouldIntercept);
@@ -230,7 +236,28 @@ namespace AutoTranslator_Core.LegacyInterception
         private static bool ShouldLoadCachedText(string text)
         {
             UITranslationTextContext context = BuildTextContext(text);
-            return !ShouldSkipUITranslationSourceText(context.TranslationText);
+            // The manager can save translations for mixed-language or formatted UI text.
+            return !ShouldSkipUITranslationText(StripUIFormattingTags(context.TranslationText), allowDeveloperLog: true);
+        }
+
+        private static string StripUIFormattingTags(string text)
+        {
+            return text.IndexOf('<') >= 0 ? UIFormattingTagRegex.Replace(text, string.Empty) : text;
+        }
+
+        private static bool ShouldSkipSavedUITranslation(string original, string translation)
+        {
+            if (string.IsNullOrWhiteSpace(translation)) return true;
+            if (!HasSameUIFormattingTags(original, translation)) return true;
+            bool sourceIsDeveloperLog = LooksLikeDeveloperLogText(StripUIFormattingTags(original));
+            return ShouldSkipUITranslationText(StripUIFormattingTags(translation), allowDeveloperLog: sourceIsDeveloperLog);
+        }
+
+        internal static bool HasSameUIFormattingTags(string original, string translation)
+        {
+            if (original.IndexOf('<') < 0 && translation.IndexOf('<') < 0) return true;
+            return UIFormattingTagRegex.Matches(original).Cast<Match>().Select(match => match.Value)
+                .SequenceEqual(UIFormattingTagRegex.Matches(translation).Cast<Match>().Select(match => match.Value));
         }
 
         // 這個方法負責取得 翻譯LookupText 資料。
@@ -251,7 +278,7 @@ namespace AutoTranslator_Core.LegacyInterception
 
         // 這個方法負責判斷 ShouldSkipUITranslationText 條件是否成立。
         // EN: This method checks should skip UI translation text.
-        private static bool ShouldSkipUITranslationText(string text)
+        private static bool ShouldSkipUITranslationText(string text, bool allowDeveloperLog = false)
         {
             if (string.IsNullOrWhiteSpace(text)) return true;
 
@@ -266,7 +293,7 @@ namespace AutoTranslator_Core.LegacyInterception
             if (LooksLikeStackCountReadout(trimmed)) return true;
             if (LooksLikeInternalKey(trimmed)) return true;
             if (LooksLikeNumericStatusText(trimmed)) return true;
-            if (LooksLikeDeveloperLogText(trimmed)) return true;
+            if (!allowDeveloperLog && LooksLikeDeveloperLogText(trimmed)) return true;
 
             return false;
         }
@@ -285,7 +312,7 @@ namespace AutoTranslator_Core.LegacyInterception
             if (LanguageDetector.LooksLikePlaceholderTranslation(cleaned, AutoTranslatorMod.Settings.TargetLang)) return null;
             if (!HasDynamicNumberTemplate(original) && HasDynamicNumberTemplate(cleaned)) return null;
             if (HasDynamicNumberTemplate(original) && HasDynamicNumberTemplateLoss(original, cleaned)) return null;
-            if (LooksLikeStructuredData(cleaned))
+            if (LooksLikeStructuredData(StripUIFormattingTags(cleaned)))
             {
                 string unwrapped = TryExtractKeyValueText(cleaned);
                 if (string.IsNullOrWhiteSpace(unwrapped) || LooksLikeStructuredData(unwrapped.Trim())) return null;

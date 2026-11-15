@@ -22,17 +22,25 @@
   <ATC_UIManager_UnknownMod>ไม่ทราบแหล่งที่มา</ATC_UIManager_UnknownMod>
   <ATC_UIManager_StatusIgnored>เพิกเฉย</ATC_UIManager_StatusIgnored>
   <ATC_UIManager_StatusPending>ยังไม่แปล</ATC_UIManager_StatusPending>
+  <ATC_UIManager_StatusNotNeeded>ไม่ต้องแปล</ATC_UIManager_StatusNotNeeded>
+  <ATC_UIManager_StatusAutomatic>ตรวจหาอัตโนมัติ</ATC_UIManager_StatusAutomatic>
+  <ATC_UIManager_StatusFilter>สถานะ</ATC_UIManager_StatusFilter>
+  <ATC_UIManager_AllStatuses>ทั้งหมด</ATC_UIManager_AllStatuses>
+  <ATC_UIManager_NoMatchingEntries>ไม่พบรายการที่ตรงกัน</ATC_UIManager_NoMatchingEntries>
   <ATC_UIManager_StatusTranslated>แปลแล้ว</ATC_UIManager_StatusTranslated>
   <ATC_UIManager_SelectEntry>เลือกข้อความที่ตรวจพบเพื่อแก้ไข</ATC_UIManager_SelectEntry>
   <ATC_UIManager_Original>ข้อความต้นฉบับ</ATC_UIManager_Original>
   <ATC_UIManager_Translation>คำแปล</ATC_UIManager_Translation>
   <ATC_UIManager_SourceMod>ม็อดต้นทาง: {0}</ATC_UIManager_SourceMod>
-  <ATC_UIManager_IgnoreEntry>ไม่ต้องแปลข้อความนี้</ATC_UIManager_IgnoreEntry>
-  <ATC_UIManager_BlockMod>ปิดคำแปล UI แบบฮาร์ดโค้ดสำหรับม็อดนี้</ATC_UIManager_BlockMod>
+  <ATC_UIManager_IgnoreEntry>เพิกเฉย</ATC_UIManager_IgnoreEntry>
+  <ATC_UIManager_IgnoreEntryTip>มีผลเฉพาะข้อความนี้ การเพิกเฉยจะลบคำแปลที่บันทึกไว้ คลิกอีกครั้งเพื่อยกเลิก</ATC_UIManager_IgnoreEntryTip>
+  <ATC_UIManager_BlockMod>ปิดคำแปลหน้าจอของม็อดนี้</ATC_UIManager_BlockMod>
+  <ATC_UIManager_ModBlocked>ปิดคำแปลหน้าจอของม็อดนี้แล้ว</ATC_UIManager_ModBlocked>
+  <ATC_UIManager_BlockModTip>ข้ามการแปลปุ่ม เมนู และคำแนะนำของม็อดนี้ เมื่อเปิดอีกครั้งจะแสดงคำแปลที่บันทึกไว้และแปลข้อความที่บันทึกไว้แต่ยังไม่ได้แปล</ATC_UIManager_BlockModTip>
   <ATC_UIManager_Save>บันทึกคำแปล</ATC_UIManager_Save>
   <ATC_UIManager_Reset>ลบคำแปล</ATC_UIManager_Reset>
   <ATC_UIManager_Saved>บันทึกและรีเฟรชคำแปล UI แล้ว</ATC_UIManager_Saved>
-  <ATC_UIManager_InvalidTranslation>คำแปลไม่ผ่านการตรวจสอบ โปรดคง Placeholder เดิมและใช้ภาษาเป้าหมายที่เลือก</ATC_UIManager_InvalidTranslation>
+  <ATC_UIManager_InvalidTranslation>บันทึกคำแปลนี้ไม่ได้ โปรดตรวจสอบว่าโมเดลส่งคำแปลที่ใช้งานได้กลับมา</ATC_UIManager_InvalidTranslation>
   <ATC_UIManager_OpenFolder>เปิดโฟลเดอร์แคช</ATC_UIManager_OpenFolder>
   <ATC_UIManager_OpenFolderFailed>เปิดโฟลเดอร์แคชไม่ได้: {0}</ATC_UIManager_OpenFolderFailed>
   <ATC_UIManager_Refresh>รีเฟรชรายการ</ATC_UIManager_Refresh>

@@ -143,7 +143,7 @@ namespace AutoTranslator_Core.LegacyInterception
             }
 
 
-            if (IsIgnored(text)) return false;
+            if (IsIgnored(text) || IsSourceOwnerBlacklisted(text)) return false;
 
 
             string lookupText = GetTranslationLookupText(text);
@@ -197,7 +197,7 @@ namespace AutoTranslator_Core.LegacyInterception
             }
 
 
-            if (!isForeignText)
+            if (!isForeignText && !HasManagedStatus(cacheKey, UITranslationStatusOverride.Pending))
             {
                 RememberIgnored(text);
                 return false;
@@ -380,6 +380,12 @@ namespace AutoTranslator_Core.LegacyInterception
                                    TranslationQueue.TryDequeue(out string text))
                             {
                                 System.Threading.Interlocked.Decrement(ref _queuedApproxCount);
+                                string cacheKey = BuildCacheKey(batchTargetLanguage, text);
+                                if (!PendingTranslations.ContainsKey(cacheKey) || SuppressesUITranslation(cacheKey) || IsSourceOwnerBlacklisted(text))
+                                {
+                                    PendingTranslations.TryRemove(cacheKey, out _);
+                                    continue;
+                                }
                                 batch.Add(text);
                             }
                             if (batch.Count > 0)
@@ -401,14 +407,25 @@ namespace AutoTranslator_Core.LegacyInterception
                                         }
 
                                         bool hasNewCache = false;
+                                        bool hasNewIgnored = false;
                                         for (int i = 0; i < batch.Count; i++)
                                         {
                                             string original = batch[i];
                                             string originalCacheKey = BuildCacheKey(batchTargetLanguage, original);
+                                            if (!PendingTranslations.ContainsKey(originalCacheKey) ||
+                                                Cache.ContainsKey(originalCacheKey) || SuppressesUITranslation(originalCacheKey) ||
+                                                IsSourceOwnerBlacklisted(original))
+                                                continue;
+                                            if (translatedBatch[i] == null)
+                                            {
+                                                hasNewIgnored |= RememberIgnoredKey(originalCacheKey);
+                                                continue;
+                                            }
                                             string translated = SanitizeUITranslationResult(original, translatedBatch[i]);
                                             if (!string.IsNullOrEmpty(translated) && original != translated)
                                             {
                                                 Cache[originalCacheKey] = translated;
+                                                RemoveManagedStatusOverride(originalCacheKey);
                                                 hasNewCache = true;
                                             }
                                             else
@@ -416,7 +433,7 @@ namespace AutoTranslator_Core.LegacyInterception
                                                 RememberIgnored(original);
                                             }
                                         }
-                                        if (hasNewCache) ClearRenderDecisionCache();
+                                        if (hasNewCache || hasNewIgnored) ClearRenderDecisionCache();
                                         if (hasNewCache) MarkCacheDirty();
                                         // Persist on the normal timer (and on shutdown)
                                         // instead of parsing and rewriting the complete

@@ -22,17 +22,25 @@
   <ATC_UIManager_UnknownMod>Джерело невідоме</ATC_UIManager_UnknownMod>
   <ATC_UIManager_StatusIgnored>ігнорується</ATC_UIManager_StatusIgnored>
   <ATC_UIManager_StatusPending>не перекладено</ATC_UIManager_StatusPending>
+  <ATC_UIManager_StatusNotNeeded>Переклад не потрібен</ATC_UIManager_StatusNotNeeded>
+  <ATC_UIManager_StatusAutomatic>Визначати автоматично</ATC_UIManager_StatusAutomatic>
+  <ATC_UIManager_StatusFilter>Стан</ATC_UIManager_StatusFilter>
+  <ATC_UIManager_AllStatuses>Усі</ATC_UIManager_AllStatuses>
+  <ATC_UIManager_NoMatchingEntries>Немає відповідних записів.</ATC_UIManager_NoMatchingEntries>
   <ATC_UIManager_StatusTranslated>перекладено</ATC_UIManager_StatusTranslated>
   <ATC_UIManager_SelectEntry>Виберіть перехоплений рядок для редагування.</ATC_UIManager_SelectEntry>
   <ATC_UIManager_Original>Оригінальний текст</ATC_UIManager_Original>
   <ATC_UIManager_Translation>Переклад</ATC_UIManager_Translation>
   <ATC_UIManager_SourceMod>Вихідний мод: {0}</ATC_UIManager_SourceMod>
-  <ATC_UIManager_IgnoreEntry>Ніколи не перекладати цей рядок</ATC_UIManager_IgnoreEntry>
-  <ATC_UIManager_BlockMod>Вимкнути переклад вбудованого UI для цього мода</ATC_UIManager_BlockMod>
+  <ATC_UIManager_IgnoreEntry>Ігнорувати</ATC_UIManager_IgnoreEntry>
+  <ATC_UIManager_IgnoreEntryTip>Діє лише на цей рядок. Ігнорування видаляє його збережений переклад. Натисніть ще раз, щоб скасувати.</ATC_UIManager_IgnoreEntryTip>
+  <ATC_UIManager_BlockMod>Вимкнути переклад інтерфейсу цього мода</ATC_UIManager_BlockMod>
+  <ATC_UIManager_ModBlocked>Переклад інтерфейсу цього мода вимкнено</ATC_UIManager_ModBlocked>
+  <ATC_UIManager_BlockModTip>Пропускає кнопки, меню й підказки цього мода. Після повторного ввімкнення збережені переклади знову з’являться, а решту записаного тексту буде перекладено.</ATC_UIManager_BlockModTip>
   <ATC_UIManager_Save>Зберегти переклад</ATC_UIManager_Save>
   <ATC_UIManager_Reset>Видалити переклад</ATC_UIManager_Reset>
   <ATC_UIManager_Saved>Переклад інтерфейсу збережено й оновлено.</ATC_UIManager_Saved>
-  <ATC_UIManager_InvalidTranslation>Переклад відхилено перевіркою безпеки. Збережіть заповнювачі та використовуйте вибрану мову.</ATC_UIManager_InvalidTranslation>
+  <ATC_UIManager_InvalidTranslation>Не вдалося зберегти цей переклад. Перевірте, чи модель повернула придатний переклад.</ATC_UIManager_InvalidTranslation>
   <ATC_UIManager_OpenFolder>Відкрити папку кешу</ATC_UIManager_OpenFolder>
   <ATC_UIManager_OpenFolderFailed>Не вдалося відкрити папку кешу: {0}</ATC_UIManager_OpenFolderFailed>
   <ATC_UIManager_Refresh>Оновити список</ATC_UIManager_Refresh>
