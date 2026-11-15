@@ -9,6 +9,16 @@ using System.Threading.Tasks;
 
 namespace AutoTranslator_Core
 {
+    internal sealed class LegacyUiResponseException : InvalidOperationException
+    {
+        internal string ChineseMessage { get; }
+
+        internal LegacyUiResponseException(string chinese, string english) : base(english)
+        {
+            ChineseMessage = chinese;
+        }
+    }
+
     public static partial class AutoTranslatorAPI
     {
         internal static bool HasLegacyUiTranslationConfig()
@@ -21,7 +31,8 @@ namespace AutoTranslator_Core
         // reuse query, translation writer or SQLite repository is involved.
         internal static async Task<List<string>> TranslateLegacyUiBatchAsync(
             List<string> texts, TargetLanguage language, CancellationToken cancellationToken,
-            string requestPurpose = "ui_translation", bool manualUiTranslation = false)
+            string requestPurpose = "ui_translation", bool manualUiTranslation = false,
+            Action<int, string> onFormattingRejected = null)
         {
             if (requestPurpose != "ui_translation")
                 return await RequestLegacyUiBatchAsync(texts, language, cancellationToken, requestPurpose,
@@ -53,7 +64,10 @@ namespace AutoTranslator_Core
                     if (LegacyInterception.UIInterceptor.HasSameUIFormattingTags(sent[index], received[index]))
                         accepted[originalIndex] = received[index];
                     else
+                    {
+                        onFormattingRejected?.Invoke(originalIndex, received[index]);
                         failed.Add(originalIndex);
+                    }
                 }
                 pending = failed;
             }
@@ -96,7 +110,8 @@ namespace AutoTranslator_Core
             }
             cancellationToken.ThrowIfCancellationRequested();
             if (IsWorkflowLengthTermination(response.FinishReason))
-                throw new InvalidOperationException("UI 翻译响应被截断，未写入缓存。");
+                throw new LegacyUiResponseException("模型的回复太长，被截断了。可以换一个能输出更长回复的模型再试。",
+                    "The model reply was cut off at its length limit. Try a model that supports longer replies.");
 
             string content = (response.Content ?? string.Empty).Trim();
             if (content.StartsWith("```", StringComparison.Ordinal))
@@ -106,18 +121,39 @@ namespace AutoTranslator_Core
                 if (firstNewline >= 0 && lastFence > firstNewline)
                     content = content.Substring(firstNewline + 1, lastFence - firstNewline - 1).Trim();
             }
-            JArray translations = JObject.Parse(content)["translations"] as JArray;
-            if (translations == null || translations.Count != texts.Count)
-                throw new InvalidOperationException("UI 翻译返回的条目数量不完整，未写入缓存。");
+            if (content.Length == 0)
+                throw new LegacyUiResponseException("模型回复是空的。可以再点一次 AI 翻译。",
+                    "The model sent an empty reply. Try AI translate again.");
+
+            JArray translations;
+            try
+            {
+                translations = JObject.Parse(content)["translations"] as JArray;
+            }
+            catch (JsonReaderException)
+            {
+                throw new LegacyUiResponseException("模型没有按要求返回译文，程序读不了这个回复。可以再点一次 AI 翻译。",
+                    "The model reply did not follow the required format. Try AI translate again.");
+            }
+
+            if (translations == null)
+                throw new LegacyUiResponseException("模型的回复里没有译文列表。可以再点一次 AI 翻译。",
+                    "The model reply is missing the translation list. Try AI translate again.");
+            if (translations.Count != texts.Count)
+                throw new LegacyUiResponseException("模型返回的译文数量不对，无法和原文配对。可以再点一次 AI 翻译。",
+                    "The model returned the wrong number of translations. Try AI translate again.");
             var result = new string[texts.Count];
             foreach (JToken item in translations)
             {
                 int index;
                 if (!(item is JObject) || !int.TryParse(item["id"]?.ToString(), NumberStyles.None,
                         CultureInfo.InvariantCulture, out index) || index < 0 || index >= texts.Count ||
-                    result[index] != null || item["text"]?.Type != JTokenType.String ||
-                    string.IsNullOrWhiteSpace(item["text"].ToString()))
-                    throw new InvalidOperationException("UI 翻译返回了无效或重复的条目，未写入缓存。");
+                    result[index] != null)
+                    throw new LegacyUiResponseException("模型返回的条目编号不对，程序无法把译文配到原文。可以再点一次 AI 翻译。",
+                        "The model returned invalid or duplicate entry numbers. Try AI translate again.");
+                if (item["text"]?.Type != JTokenType.String || string.IsNullOrWhiteSpace(item["text"].ToString()))
+                    throw new LegacyUiResponseException("模型回复里有条目没有译文。可以再点一次 AI 翻译。",
+                        "The model left an entry without translated text. Try AI translate again.");
                 result[index] = LanguageDetector.NormalizeChineseVariant(item["text"].ToString(), language);
             }
             return result.ToList();

@@ -23,6 +23,19 @@ namespace AutoTranslator_Core
 
     public static partial class AutoTranslatorAPI
     {
+        internal sealed class WorkflowModelRequestException : InvalidOperationException
+        {
+            internal TranslationRequestFailureKind Kind { get; }
+            internal long HttpCode { get; }
+
+            internal WorkflowModelRequestException(TranslationRequestFailureKind kind, string message, long httpCode = 0)
+                : base(message)
+            {
+                Kind = kind;
+                HttpCode = httpCode;
+            }
+        }
+
         private static long? ReadNullableTokenCount(JToken token)
         {
             if (token == null) return null;
@@ -38,13 +51,13 @@ namespace AutoTranslator_Core
         {
             bool review = string.Equals(invocation?.RequestPurpose, "ai_review", StringComparison.Ordinal);
             ApiKeyConfig config = selectedConfiguration ?? GetNextWorkflowConfig(taskTier, review);
-            if (config == null) throw new InvalidOperationException(
+            if (config == null) throw new WorkflowModelRequestException(TranslationRequestFailureKind.Configuration,
                 taskTier == TranslationTaskTier.Bulk && AutoTranslatorMod.Settings?.ApiConfigs?.Any(IsConfigReady) == true
                     ? "大量翻译需要至少一个可用的 Bulk 配置；中量或小量配置不会替代大量翻译。"
                     : DescribeUnavailableWorkflowConfigurations(review));
             string configurationProblem = GetWorkflowConfigurationProblem(config, review);
             if (configurationProblem != null)
-                throw new InvalidOperationException(configurationProblem);
+                throw new WorkflowModelRequestException(TranslationRequestFailureKind.Configuration, configurationProblem);
 
             string apiKey = CleanInput(config.Key);
             bool usePlayer2 = Player2LocalApi.IsEnabled(config);
@@ -154,7 +167,7 @@ namespace AutoTranslator_Core
                         int effectiveTimeoutSeconds = response.TimeoutSeconds > 0
                             ? response.TimeoutSeconds
                             : timeoutSeconds;
-                        throw new InvalidOperationException(
+                        throw new WorkflowModelRequestException(TranslationRequestFailureKind.ResponseTimeout,
                             "模型请求超时：配置超时时间=" + effectiveTimeoutSeconds +
                             " 秒；本次调用累计等待=" + requestTimer.ElapsedMilliseconds +
                             " 毫秒；超时阶段=" +
@@ -167,7 +180,8 @@ namespace AutoTranslator_Core
                                 : response.ErrorText));
                     }
 
-                    throw new InvalidOperationException(response?.ErrorText ?? "No model response was returned.");
+                    throw new WorkflowModelRequestException(response?.FailureKind ?? TranslationRequestFailureKind.Transport,
+                        response?.ErrorText ?? "No model response was returned.", response?.HttpCode ?? 0);
                 }
 
                 JObject envelope = JObject.Parse(response.ResponseBody ?? string.Empty);
@@ -193,7 +207,7 @@ namespace AutoTranslator_Core
                         removeResponseFormat: structuredAttempt == 1);
             }
 
-            throw new InvalidOperationException(
+            throw new WorkflowModelRequestException(TranslationRequestFailureKind.InvalidResponse,
                 "The model returned an empty structured response" +
                 (string.IsNullOrWhiteSpace(lastFinishReason)
                     ? "."

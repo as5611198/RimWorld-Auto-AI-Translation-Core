@@ -15,6 +15,13 @@ namespace AutoTranslator_Core.LegacyInterception
         private const string UIFormattingTagPattern = @"</?[a-zA-Z][a-zA-Z0-9-]*(?:=[^<>\r\n]*|[ \t]+[^<>\r\n]*)?/?>";
         private static readonly Regex UIFormattingTagRegex = new Regex(UIFormattingTagPattern, RegexOptions.Compiled);
 
+        private enum UITranslationTextIssue
+        {
+            None, Empty, TooShort, Bypassed, NoLetters, LiveReadout, StructuredData,
+            RichText, ModList, StackCount, InternalKey, NumericStatus, DeveloperLog,
+            NoVisibleText, PlaceholderReply, NumberMarkers
+        }
+
         // 這個結構保存 UITranslationTextContext 所需的資料欄位。
         // EN: This struct stores data used by UITranslationTextContext.
         private struct UITranslationTextContext
@@ -249,8 +256,13 @@ namespace AutoTranslator_Core.LegacyInterception
         {
             if (string.IsNullOrWhiteSpace(translation)) return true;
             if (!HasSameUIFormattingTags(original, translation)) return true;
+            return GetSavedUITranslationTextIssue(original, translation) != UITranslationTextIssue.None;
+        }
+
+        private static UITranslationTextIssue GetSavedUITranslationTextIssue(string original, string translation)
+        {
             bool sourceIsDeveloperLog = LooksLikeDeveloperLogText(StripUIFormattingTags(original));
-            return ShouldSkipUITranslationText(StripUIFormattingTags(translation), allowDeveloperLog: sourceIsDeveloperLog);
+            return GetUITranslationTextIssue(StripUIFormattingTags(translation), allowDeveloperLog: sourceIsDeveloperLog);
         }
 
         internal static bool HasSameUIFormattingTags(string original, string translation)
@@ -280,28 +292,39 @@ namespace AutoTranslator_Core.LegacyInterception
         // EN: This method checks should skip UI translation text.
         private static bool ShouldSkipUITranslationText(string text, bool allowDeveloperLog = false)
         {
-            if (string.IsNullOrWhiteSpace(text)) return true;
+            return GetUITranslationTextIssue(text, allowDeveloperLog) != UITranslationTextIssue.None;
+        }
+
+        private static UITranslationTextIssue GetUITranslationTextIssue(string text, bool allowDeveloperLog)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return UITranslationTextIssue.Empty;
 
             string trimmed = text.Trim();
-            if (trimmed.Length < 2) return true;
-            if (trimmed.StartsWith("\u200B", StringComparison.Ordinal)) return true;
-            if (!LetterRegex.IsMatch(trimmed)) return true;
-            if (LooksLikeVolatileReadout(trimmed)) return true;
-            if (LooksLikeStructuredData(trimmed)) return true;
-            if (LooksLikeRimWorldRichText(trimmed)) return true;
-            if (LooksLikeModListCompositeText(trimmed)) return true;
-            if (LooksLikeStackCountReadout(trimmed)) return true;
-            if (LooksLikeInternalKey(trimmed)) return true;
-            if (LooksLikeNumericStatusText(trimmed)) return true;
-            if (!allowDeveloperLog && LooksLikeDeveloperLogText(trimmed)) return true;
+            if (trimmed.Length < 2) return UITranslationTextIssue.TooShort;
+            if (trimmed.StartsWith("\u200B", StringComparison.Ordinal)) return UITranslationTextIssue.Bypassed;
+            if (!LetterRegex.IsMatch(trimmed)) return UITranslationTextIssue.NoLetters;
+            if (LooksLikeVolatileReadout(trimmed)) return UITranslationTextIssue.LiveReadout;
+            if (LooksLikeStructuredData(trimmed)) return UITranslationTextIssue.StructuredData;
+            if (LooksLikeRimWorldRichText(trimmed)) return UITranslationTextIssue.RichText;
+            if (LooksLikeModListCompositeText(trimmed)) return UITranslationTextIssue.ModList;
+            if (LooksLikeStackCountReadout(trimmed)) return UITranslationTextIssue.StackCount;
+            if (LooksLikeInternalKey(trimmed)) return UITranslationTextIssue.InternalKey;
+            if (LooksLikeNumericStatusText(trimmed)) return UITranslationTextIssue.NumericStatus;
+            if (!allowDeveloperLog && LooksLikeDeveloperLogText(trimmed)) return UITranslationTextIssue.DeveloperLog;
 
-            return false;
+            return UITranslationTextIssue.None;
         }
 
         // 這個方法負責清理並標準化 UITranslationResult 內容。
         // EN: This method cleans and normalizes UI translation result.
         private static string SanitizeUITranslationResult(string original, string translated)
         {
+            return SanitizeUITranslationResult(original, translated, out _);
+        }
+
+        private static string SanitizeUITranslationResult(string original, string translated, out UITranslationTextIssue issue)
+        {
+            issue = UITranslationTextIssue.NoVisibleText;
             if (!HasRenderableUICharacters(translated)) return null;
 
             string cleaned = GetTranslationLookupText(translated).Trim().Trim('\u200B');
@@ -309,18 +332,25 @@ namespace AutoTranslator_Core.LegacyInterception
             cleaned = cleaned.Trim();
 
             if (!HasRenderableUICharacters(cleaned)) return null;
+            issue = UITranslationTextIssue.PlaceholderReply;
             if (LanguageDetector.LooksLikePlaceholderTranslation(cleaned, AutoTranslatorMod.Settings.TargetLang)) return null;
+            issue = UITranslationTextIssue.NumberMarkers;
             if (!HasDynamicNumberTemplate(original) && HasDynamicNumberTemplate(cleaned)) return null;
             if (HasDynamicNumberTemplate(original) && HasDynamicNumberTemplateLoss(original, cleaned)) return null;
             if (LooksLikeStructuredData(StripUIFormattingTags(cleaned)))
             {
                 string unwrapped = TryExtractKeyValueText(cleaned);
-                if (string.IsNullOrWhiteSpace(unwrapped) || LooksLikeStructuredData(unwrapped.Trim())) return null;
+                if (string.IsNullOrWhiteSpace(unwrapped) || LooksLikeStructuredData(unwrapped.Trim()))
+                {
+                    issue = UITranslationTextIssue.StructuredData;
+                    return null;
+                }
                 cleaned = unwrapped.Trim();
             }
 
             string normalized = LanguageDetector.NormalizeChineseVariant(cleaned, AutoTranslatorMod.Settings.TargetLang);
-            return HasRenderableUICharacters(normalized) ? normalized : null;
+            issue = HasRenderableUICharacters(normalized) ? UITranslationTextIssue.None : UITranslationTextIssue.NoVisibleText;
+            return issue == UITranslationTextIssue.None ? normalized : null;
         }
 
         private static bool HasRenderableUICharacters(string text)

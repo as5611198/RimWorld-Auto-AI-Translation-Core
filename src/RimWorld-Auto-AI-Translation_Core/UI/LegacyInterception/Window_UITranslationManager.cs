@@ -1,5 +1,6 @@
 // Restored from 2ab909dfbc3bdd6b7bf30eb2822e344401b86f7f; isolated legacy UI interception mode.
 using RimWorld;
+using Newtonsoft.Json;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -258,13 +259,12 @@ namespace AutoTranslator_Core.LegacyInterception
             var request = new CancellationTokenSource();
             _translationRequest = request;
             string translation = null;
-            string error = null;
-            bool tagsFailed = false;
+            string formattingRejectedText = null;
+            Exception failure = null;
             try
             {
-                translation = await UIInterceptor.TranslateManagedTextAsync(original, language, request.Token)
+                (translation, formattingRejectedText) = await UIInterceptor.TranslateManagedTextAsync(original, language, request.Token)
                     .ConfigureAwait(false);
-                tagsFailed = translation == null;
             }
             catch (OperationCanceledException)
             {
@@ -273,7 +273,7 @@ namespace AutoTranslator_Core.LegacyInterception
             catch (Exception ex)
             {
                 AutoTranslatorSettings.AddWarningLog("UI 单条 AI 翻译失败（" + ex.GetType().Name + "）。");
-                error = AutoTranslatorMod.WfText("这次没拿到译文，请稍后再试。", "No translation came back. Try again later.");
+                failure = ex;
             }
 
             ATC_Dispatcher.RunOnMainThread(() =>
@@ -284,24 +284,23 @@ namespace AutoTranslator_Core.LegacyInterception
                     _translationRequest = null;
                     if (request.IsCancellationRequested || AutoTranslatorSettings.IsCancellationRequested ||
                         language != AutoTranslatorMod.Settings.TargetLang) return;
-                    if (tagsFailed)
+                    string error = failure == null ? null : DescribeModelRequestFailure(failure);
+                    if (formattingRejectedText != null)
                     {
                         UpdateCurrentEntry(keepDraft: true);
-                        error = AutoTranslatorMod.WfText("AI 改动了原文的颜色或排版，这次没保存。",
-                            "The AI changed the original formatting, so the translation was not saved.");
+                        error = UIInterceptor.DescribeManagedTagMismatch(original, formattingRejectedText) +
+                            AutoTranslatorMod.WfText("自动重试也没拿到格式一致的译文。可以换个模型再试。",
+                                " Automatic retries did not produce a translation with matching formatting. Try another model.");
                     }
-                    if (error == null && string.Equals(translation, original, StringComparison.Ordinal))
-                        error = AutoTranslatorMod.WfText("模型把原文发回来了，没有翻译。",
-                            "The AI sent back the original text without translating it.");
                     if (error == null && translation != null)
                     {
                         bool keepDraft = !string.Equals(initialDraft, _translationDraft, StringComparison.Ordinal);
-                        if (UIInterceptor.TrySetManualTranslation(original, translation, out error))
+                        if (UIInterceptor.TrySaveModelTranslation(original, translation, out error, out bool showDraft))
                         {
                             UpdateCurrentEntry(keepDraft);
                             Messages.Message("ATC_UIManager_Saved".Translate(), MessageTypeDefOf.PositiveEvent, false);
                         }
-                        else if (!keepDraft)
+                        else if (showDraft && !keepDraft)
                             _translationDraft = translation;
                     }
                     if (error != null)
@@ -312,6 +311,50 @@ namespace AutoTranslator_Core.LegacyInterception
                     request.Dispose();
                 }
             });
+        }
+
+        private static string DescribeModelRequestFailure(Exception failure)
+        {
+            if (failure is LegacyUiResponseException reply)
+                return AutoTranslatorMod.WfText(reply.ChineseMessage, reply.Message);
+            if (failure is JsonException)
+                return AutoTranslatorMod.WfText("翻译服务返回的内容读不了。可以再试一次，或换个模型。",
+                    "The translation service sent an unreadable response. Try again or switch models.");
+            if (failure is AutoTranslatorAPI.WorkflowModelRequestException request)
+            {
+                switch (request.Kind)
+                {
+                    case AutoTranslatorAPI.TranslationRequestFailureKind.Configuration:
+                        return AutoTranslatorMod.WfText("当前没有可用的翻译模型。到「大模型配置」里启用一个可用的模型后再试。",
+                            "No translation model is ready. Enable one in the model settings and try again.");
+                    case AutoTranslatorAPI.TranslationRequestFailureKind.ResponseTimeout:
+                        return AutoTranslatorMod.WfText("等到超时也没收到完整回复。可以再试一次，或在设置里延长等待时间。",
+                            "The model did not finish replying before the timeout. Try again or increase the timeout in settings.");
+                    case AutoTranslatorAPI.TranslationRequestFailureKind.InvalidResponse:
+                        return AutoTranslatorMod.WfText("翻译服务没有返回可读取的译文。可以再试一次，或换个模型。",
+                            "The translation service did not return readable text. Try again or switch models.");
+                    case AutoTranslatorAPI.TranslationRequestFailureKind.BudgetDenied:
+                        return AutoTranslatorMod.WfText("这次请求被本地用量上限拦下了。可以到设置里查看翻译用量和上限。",
+                            "The local usage limit blocked the request. Check your translation usage and limits in settings.");
+                    case AutoTranslatorAPI.TranslationRequestFailureKind.QuotaExhausted:
+                        return AutoTranslatorMod.WfText("翻译服务的额度用完了。可以查看服务商的额度，或换个模型。",
+                            "The provider quota is exhausted. Check your provider quota or switch models.");
+                    case AutoTranslatorAPI.TranslationRequestFailureKind.ConcurrencyLimit:
+                        return AutoTranslatorMod.WfText("翻译服务正忙，暂时接不了更多请求。等一会儿再试。",
+                            "The translation service cannot handle more requests right now. Wait a moment and try again.");
+                }
+                if (request.HttpCode == 401 || request.HttpCode == 403)
+                    return AutoTranslatorMod.WfText("翻译服务拒绝了访问。到「大模型配置」检查接口密钥和模型权限后再试。",
+                        "The provider denied access. Check the API key and model permissions in settings.");
+                if (request.HttpCode >= 400)
+                    return AutoTranslatorMod.WfText($"翻译服务返回错误 {request.HttpCode}。可以再试一次，或到「大模型配置」换个模型。",
+                        $"The provider returned error {request.HttpCode}. Try again or switch models in settings.");
+                if (request.Kind == AutoTranslatorAPI.TranslationRequestFailureKind.Transport)
+                    return AutoTranslatorMod.WfText("请求没有收到翻译服务的回复。检查网络或接口地址后再试。",
+                        "The request got no reply. Check your connection or API URL and try again.");
+            }
+            return AutoTranslatorMod.WfText("这次翻译中断了，程序没有拿到明确的原因。可以再试一次。",
+                "Translation stopped without a reported reason. Try again.");
         }
 
         private async void TranslateModEntries(string packageId)
@@ -358,8 +401,8 @@ namespace AutoTranslator_Core.LegacyInterception
                 {
                     if (language != AutoTranslatorMod.Settings.TargetLang) return;
                     if (!_closed) UpdateModEntries(packageId);
-                    Messages.Message(AutoTranslatorMod.WfText($"{modName} 的界面补译中断，请查看运行日志。",
-                        $"UI translation stopped for {modName}. Check the runtime log."), MessageTypeDefOf.RejectInput, false);
+                    string message = AutoTranslatorMod.WfText($"{modName} 的界面补译中断。", $"UI translation stopped for {modName}. ");
+                    Messages.Message(message + DescribeModelRequestFailure(ex), MessageTypeDefOf.RejectInput, false);
                 });
             }
         }

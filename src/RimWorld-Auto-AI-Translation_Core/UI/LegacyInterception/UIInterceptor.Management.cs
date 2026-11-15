@@ -29,7 +29,7 @@ namespace AutoTranslator_Core.LegacyInterception
 
     public static partial class UIInterceptor
     {
-        private enum ManagedTranslationResult { Saved, Unchanged, MissingText, ChangedNumbers, ChangedTags, WrongChineseVariant, InvalidText }
+        private enum ManagedTranslationResult { Saved, Unchanged, Rejected, Blocked }
 
         private static readonly object SourceOwnerMapLock = new object();
         private static readonly ConcurrentDictionary<string, UITranslationStatusOverride> ManagedStatusOverrides =
@@ -89,17 +89,28 @@ namespace AutoTranslator_Core.LegacyInterception
 
         public static bool TrySetManualTranslation(string original, string translated, out string error)
         {
+            return TrySaveManagedTranslation(original, translated, fromModel: false, out error, out _);
+        }
+
+        internal static bool TrySaveModelTranslation(string original, string translated, out string error, out bool showDraft)
+        {
+            return TrySaveManagedTranslation(original, translated, fromModel: true, out error, out showDraft);
+        }
+
+        private static bool TrySaveManagedTranslation(
+            string original, string translated, bool fromModel, out string error, out bool showDraft)
+        {
             lock (_cachePersistenceLock)
             {
-                ManagedTranslationResult result = StoreManagedTranslation(original, translated);
-                error = GetManagedTranslationError(result);
+                ManagedTranslationResult result = StoreManagedTranslation(original, translated, fromModel, out error);
+                showDraft = result == ManagedTranslationResult.Rejected;
                 if (result != ManagedTranslationResult.Saved) return false;
                 PublishManagedTranslationChanges();
                 return true;
             }
         }
 
-        internal static async Task<string> TranslateManagedTextAsync(
+        internal static async Task<(string Translation, string FormattingRejectedText)> TranslateManagedTextAsync(
             string original, TargetLanguage language, CancellationToken cancellationToken)
         {
             CancellationTokenSource request;
@@ -109,8 +120,10 @@ namespace AutoTranslator_Core.LegacyInterception
             }
             using (request)
             {
+                string formattingRejectedText = null;
                 List<string> results = await AutoTranslatorAPI.TranslateLegacyUiBatchAsync(
-                    new List<string> { original }, language, request.Token, manualUiTranslation: true).ConfigureAwait(false);
+                    new List<string> { original }, language, request.Token, manualUiTranslation: true,
+                    onFormattingRejected: (_, text) => formattingRejectedText = text).ConfigureAwait(false);
                 lock (_cachePersistenceLock)
                 {
                     request.Token.ThrowIfCancellationRequested();
@@ -125,7 +138,7 @@ namespace AutoTranslator_Core.LegacyInterception
                         }
                     }
                 }
-                return results[0];
+                return (results[0], results[0] == null ? formattingRejectedText : null);
             }
         }
 
@@ -194,7 +207,7 @@ namespace AutoTranslator_Core.LegacyInterception
                                 }
                                 else
                                 {
-                                    switch (StoreManagedTranslation(original, translations[i]))
+                                    switch (StoreManagedTranslation(original, translations[i], fromModel: true, out _))
                                     {
                                         case ManagedTranslationResult.Saved:
                                             changed = true;
@@ -255,26 +268,60 @@ namespace AutoTranslator_Core.LegacyInterception
             return !ShouldSkipUITranslationText(text) && LetterRegex.IsMatch(GetLanguageDetectionSample(text));
         }
 
-        private static ManagedTranslationResult StoreManagedTranslation(string original, string translated)
+        private static ManagedTranslationResult StoreManagedTranslation(
+            string original, string translated, bool fromModel, out string error)
         {
             string cleanOriginal = GetTranslationLookupText(original);
             string candidate = GetTranslationLookupText(translated);
-            if (string.IsNullOrWhiteSpace(cleanOriginal) || string.IsNullOrWhiteSpace(candidate))
-                return ManagedTranslationResult.MissingText;
+            if (string.IsNullOrWhiteSpace(cleanOriginal))
+            {
+                error = AutoTranslatorMod.WfText("这条没有原文，可以跳过。", "This entry has no original text. You can skip it.");
+                return ManagedTranslationResult.Blocked;
+            }
+            if (string.IsNullOrWhiteSpace(candidate))
+            {
+                error = fromModel
+                    ? AutoTranslatorMod.WfText("AI 返回了空译文。可以再点一次 AI 翻译。", "The AI returned an empty translation. Try AI translate again.")
+                    : AutoTranslatorMod.WfText("右边还没有译文。填好再保存。", "The translation box is empty. Enter a translation and save again.");
+                return ManagedTranslationResult.Rejected;
+            }
             if (string.Equals(cleanOriginal.Trim(), candidate.Trim(), StringComparison.Ordinal))
-                return ManagedTranslationResult.Unchanged;
-            if (!HasSameUIFormattingTags(cleanOriginal, candidate)) return ManagedTranslationResult.ChangedTags;
-            if (!HasSameManagedNumberSlots(cleanOriginal, candidate)) return ManagedTranslationResult.ChangedNumbers;
+                return ReportUnchangedTranslation(fromModel, out error);
+            error = GetManagedFormattingError(cleanOriginal, candidate, fromModel);
+            if (error != null) return ManagedTranslationResult.Rejected;
 
-            string cleanTranslated = SanitizeUITranslationResult(cleanOriginal, candidate);
+            string cleanTranslated = SanitizeUITranslationResult(cleanOriginal, candidate, out UITranslationTextIssue issue);
+            if (cleanTranslated == null)
+            {
+                if (issue == UITranslationTextIssue.StructuredData &&
+                    LooksLikeStructuredData(StripUIFormattingTags(cleanOriginal)))
+                {
+                    error = GetBlockedTranslationError(issue);
+                    return ManagedTranslationResult.Blocked;
+                }
+                error = GetUnusableTranslationError(issue, fromModel);
+                return ManagedTranslationResult.Rejected;
+            }
             if (string.Equals(cleanOriginal.Trim(), cleanTranslated, StringComparison.Ordinal))
-                return ManagedTranslationResult.Unchanged;
-            if (string.IsNullOrWhiteSpace(cleanTranslated)) return ManagedTranslationResult.InvalidText;
-            if (!HasSameUIFormattingTags(cleanOriginal, cleanTranslated)) return ManagedTranslationResult.ChangedTags;
-            if (!HasSameManagedNumberSlots(cleanOriginal, cleanTranslated)) return ManagedTranslationResult.ChangedNumbers;
-            if (ShouldSkipSavedUITranslation(cleanOriginal, cleanTranslated)) return ManagedTranslationResult.InvalidText;
+                return ReportUnchangedTranslation(fromModel, out error);
+            error = GetManagedFormattingError(cleanOriginal, cleanTranslated, fromModel);
+            if (error != null) return ManagedTranslationResult.Rejected;
+            issue = GetSavedUITranslationTextIssue(cleanOriginal, cleanTranslated);
+            if (issue != UITranslationTextIssue.None)
+            {
+                error = GetBlockedTranslationError(issue);
+                return ManagedTranslationResult.Blocked;
+            }
             if (!IsCachedTranslationCompatibleWithCurrentLanguage(cleanTranslated))
-                return ManagedTranslationResult.WrongChineseVariant;
+            {
+                error = AutoTranslatorMod.Settings.TargetLang == TargetLanguage.Simplified
+                    ? AutoTranslatorMod.WfText("译文里还有繁体字。", "The translation still contains Traditional Chinese characters.")
+                    : AutoTranslatorMod.WfText("译文里还有简体字。", "The translation still contains Simplified Chinese characters.");
+                error += fromModel
+                    ? AutoTranslatorMod.WfText("可以再点一次 AI 翻译。", " Try AI translate again.")
+                    : AutoTranslatorMod.WfText("改成你选择的字形后再保存。", " Match the selected Chinese variant and save again.");
+                return ManagedTranslationResult.Rejected;
+            }
 
             string key = BuildCacheKey(cleanOriginal);
             Cache[key] = cleanTranslated;
@@ -286,33 +333,118 @@ namespace AutoTranslator_Core.LegacyInterception
             return ManagedTranslationResult.Saved;
         }
 
-        private static bool HasSameManagedNumberSlots(string original, string translation)
+        private static ManagedTranslationResult ReportUnchangedTranslation(bool fromModel, out string error)
         {
-            var slots = UIDynamicNumberTemplate.PlaceholderRegex;
-            return slots.Matches(original).Cast<Match>().Select(match => match.Value).OrderBy(value => value, StringComparer.Ordinal)
-                .SequenceEqual(slots.Matches(translation).Cast<Match>().Select(match => match.Value).OrderBy(value => value, StringComparer.Ordinal));
+            error = fromModel
+                ? AutoTranslatorMod.WfText("AI 把原文原样发回来了，没有翻译。需要翻译的话，可以再点一次 AI 翻译。",
+                    "The AI sent back the original text without translating it. If you need a translation, try AI translate again.")
+                : AutoTranslatorMod.WfText("右边和原文一样。要替换原文，先填入译文。",
+                    "The two texts are identical. Enter a translation before replacing the original.");
+            return ManagedTranslationResult.Unchanged;
         }
 
-        private static string GetManagedTranslationError(ManagedTranslationResult result)
+        private static string GetManagedFormattingError(string original, string translation, bool fromModel)
         {
-            switch (result)
+            if (!HasSameUIFormattingTags(original, translation))
             {
-                case ManagedTranslationResult.Saved: return null;
-                case ManagedTranslationResult.Unchanged:
-                    return AutoTranslatorMod.WfText("文字和原文一样，这次没保存。", "The text matches the original, so it was not saved.");
-                case ManagedTranslationResult.MissingText:
-                    return AutoTranslatorMod.WfText("右边还没有译文。填好再保存。", "The translation box is empty. Enter a translation and save again.");
-                case ManagedTranslationResult.ChangedNumbers:
-                    return AutoTranslatorMod.WfText("译文里的 {num1} 这类文字被改动了。照原文改回去，再保存。",
-                        "Text such as {num1} was changed. Copy it from the original and save again.");
-                case ManagedTranslationResult.ChangedTags:
-                    return AutoTranslatorMod.WfText("译文的颜色或排版和原文不同，这次没保存。",
-                        "The translation changed the original formatting, so it was not saved.");
-                case ManagedTranslationResult.WrongChineseVariant:
-                    return AutoTranslatorMod.Settings.TargetLang == TargetLanguage.Simplified
-                        ? AutoTranslatorMod.WfText("译文里还有繁体字，改成简体字后就能保存。", "The translation still contains Traditional Chinese characters. Use Simplified Chinese to save it.")
-                        : AutoTranslatorMod.WfText("译文里还有简体字，改成繁体字后就能保存。", "The translation still contains Simplified Chinese characters. Use Traditional Chinese to save it.");
-                default: return "ATC_UIManager_InvalidTranslation".Translate();
+                return DescribeManagedTagMismatch(original, translation) + (fromModel
+                    ? AutoTranslatorMod.WfText("可以再点一次 AI 翻译。", " Try AI translate again.")
+                    : AutoTranslatorMod.WfText("照原文恢复格式标记后再保存。", " Restore the formatting tags from the original and save again."));
+            }
+
+            var slots = UIDynamicNumberTemplate.PlaceholderRegex;
+            string[] expected = slots.Matches(original).Cast<Match>().Select(match => match.Value)
+                .OrderBy(value => value, StringComparer.Ordinal).ToArray();
+            string[] actual = slots.Matches(translation).Cast<Match>().Select(match => match.Value)
+                .OrderBy(value => value, StringComparer.Ordinal).ToArray();
+            if (expected.SequenceEqual(actual)) return null;
+
+            var originalMarkers = expected.ToLookup(value => value, StringComparer.Ordinal);
+            var translatedMarkers = actual.ToLookup(value => value, StringComparer.Ordinal);
+            string marker = expected.Concat(actual).First(value => originalMarkers[value].Count() != translatedMarkers[value].Count());
+            int expectedCount = originalMarkers[marker].Count();
+            int actualCount = translatedMarkers[marker].Count();
+            string reason = AutoTranslatorMod.WfText(
+                $"用来填入数字的 {marker} 对不上。原文有 {expectedCount} 处，译文有 {actualCount} 处。",
+                $"The game uses {marker} to insert a number. The original has {expectedCount} and the translation has {actualCount}.");
+            return reason + (fromModel
+                ? AutoTranslatorMod.WfText("可以再点一次 AI 翻译。", " Try AI translate again.")
+                : AutoTranslatorMod.WfText("照原文恢复这些数字标记后再保存。", " Restore these markers from the original and save again."));
+        }
+
+        internal static string DescribeManagedTagMismatch(string original, string translation)
+        {
+            MatchCollection originalTags = UIFormattingTagRegex.Matches(original);
+            MatchCollection translatedTags = UIFormattingTagRegex.Matches(translation);
+            if (originalTags.Count != translatedTags.Count)
+                return AutoTranslatorMod.WfText(
+                    $"译文里的颜色或排版标记数量对不上。原文有 {originalTags.Count} 个，译文有 {translatedTags.Count} 个。",
+                    $"The original has {originalTags.Count} formatting tags and the translation has {translatedTags.Count}.");
+            int mismatch = Enumerable.Range(0, originalTags.Count)
+                .First(index => originalTags[index].Value != translatedTags[index].Value);
+            return AutoTranslatorMod.WfText($"第 {mismatch + 1} 个颜色或排版标记跟原文不一样。",
+                $"Formatting tag {mismatch + 1} does not match the original.");
+        }
+
+        private static string GetUnusableTranslationError(UITranslationTextIssue issue, bool fromModel)
+        {
+            string reason;
+            switch (issue)
+            {
+                case UITranslationTextIssue.PlaceholderReply:
+                    reason = AutoTranslatorMod.WfText("译文只写了类似「翻译」的字样，没有给出实际译文。",
+                        "The reply contains filler such as “translation” instead of translated text.");
+                    break;
+                case UITranslationTextIssue.NumberMarkers:
+                    reason = AutoTranslatorMod.WfText("译文增加或丢掉了游戏用来填入数字的标记。",
+                        "The translation added or removed markers the game uses to insert numbers.");
+                    break;
+                case UITranslationTextIssue.StructuredData:
+                    reason = AutoTranslatorMod.WfText("译文是数据或代码格式，没能取出可以显示的文字。",
+                        "The reply is in a data or code format, and no display text could be extracted.");
+                    break;
+                default:
+                    reason = AutoTranslatorMod.WfText("译文里没有可显示的字。",
+                        "The reply contains no text the game can display.");
+                    break;
+            }
+            return reason + (fromModel
+                ? AutoTranslatorMod.WfText("可以再点一次 AI 翻译。", " Try AI translate again.")
+                : AutoTranslatorMod.WfText("在右边填入实际译文后再保存。", " Enter the translated text in the box and save again."));
+        }
+
+        private static string GetBlockedTranslationError(UITranslationTextIssue issue)
+        {
+            switch (issue)
+            {
+                case UITranslationTextIssue.TooShort:
+                    return AutoTranslatorMod.WfText("界面翻译会跳过只有一个字符的文字。可以跳过这一条。",
+                        "UI translation skips text that is only one character long. You can skip this entry.");
+                case UITranslationTextIssue.Empty:
+                case UITranslationTextIssue.NoLetters:
+                    return AutoTranslatorMod.WfText("去掉排版标记后，译文里没有可以替换的正文。界面翻译会跳过这一条。",
+                        "There is no text to replace after removing formatting tags. UI translation skips this entry.");
+                case UITranslationTextIssue.LiveReadout:
+                case UITranslationTextIssue.StackCount:
+                case UITranslationTextIssue.NumericStatus:
+                    return AutoTranslatorMod.WfText("界面翻译把这条识别成会变化的游戏数值，已跳过。",
+                        "UI translation recognized this as a changing game value and skipped it.");
+                case UITranslationTextIssue.InternalKey:
+                case UITranslationTextIssue.StructuredData:
+                    return AutoTranslatorMod.WfText("界面翻译把这条识别成游戏内部用的代码或数据，已跳过。",
+                        "UI translation recognized this as internal game code or data and skipped it.");
+                case UITranslationTextIssue.DeveloperLog:
+                    return AutoTranslatorMod.WfText("界面翻译把译文识别成调试日志，原文没有通过同样的日志识别，所以跳过了这一条。",
+                        "UI translation recognized the result as a debug log but did not recognize the original as one, so it skipped this entry.");
+                case UITranslationTextIssue.ModList:
+                    return AutoTranslatorMod.WfText("界面翻译把这条识别成模组列表信息，已跳过。",
+                        "UI translation recognized this as mod-list information and skipped it.");
+                case UITranslationTextIssue.RichText:
+                    return AutoTranslatorMod.WfText("界面翻译会跳过这种游戏专用的显示格式。",
+                        "UI translation skips this game-specific display format.");
+                default:
+                    return AutoTranslatorMod.WfText("这条文字带有跳过界面翻译的标记，已跳过。",
+                        "This text is marked to bypass UI translation, so it was skipped.");
             }
         }
 
