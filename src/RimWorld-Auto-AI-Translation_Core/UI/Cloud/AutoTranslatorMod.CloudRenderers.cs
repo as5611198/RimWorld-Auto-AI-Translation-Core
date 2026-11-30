@@ -21,21 +21,30 @@ namespace AutoTranslator_Core
         private void DrawCloudToolbarAndSettings(Listing_Standard l, Rect viewRect)
         {
             Rect headerRow = l.GetRect(30f);
-            if (WorkflowUiStyle.LabeledDropdown(new Rect(headerRow.x, headerRow.y, 290f, headerRow.height),
-                    WfText("目标语言", "Language"), GetLangLabel(Settings.CloudTargetLang), 90f))
+            string languageLabel = WfText("目标语言", "Language");
+            string languageValue = GetLangLabel(Settings.TargetLang);
+            string refreshLabel = "ATC_Cloud_Refresh".Translate();
+            float refreshWidth = WorkflowUiStyle.ButtonWidth(refreshLabel);
+            float languageLabelWidth = WorkflowUiStyle.ButtonWidth(languageLabel);
+            float languageWidth = languageLabelWidth + Mathf.Max(128f,
+                WorkflowUiStyle.ButtonWidth(languageValue + "  ▾"));
+            Rect languageRect = new Rect(headerRow.x, headerRow.y,
+                Mathf.Min(languageWidth, Mathf.Max(0f, headerRow.width - refreshWidth - 8f)), headerRow.height);
+            bool canChangeLanguage = !AutoTranslatorSettings.IsRunning;
+            if (WorkflowUiStyle.LabeledDropdown(languageRect, languageLabel, languageValue,
+                    languageLabelWidth, canChangeLanguage))
             {
                 List<FloatMenuOption> options = new List<FloatMenuOption>();
                 foreach (TargetLanguage lang in Enum.GetValues(typeof(TargetLanguage)))
                 {
                     TargetLanguage selectedLanguage = lang;
-                    options.Add(new FloatMenuOption(GetLangLabel(lang), () =>
-                    {
-                        Settings.CloudTargetLang = selectedLanguage;
-                        _cachedCloudDisplayMods = null;
-                    }));
+                    options.Add(new FloatMenuOption(GetLangLabel(lang), () => SetTargetLanguage(selectedLanguage)));
                 }
                 Find.WindowStack.Add(new FloatMenu(options));
             }
+            TooltipHandler.TipRegion(languageRect, languageValue + "\n" + (canChangeLanguage
+                ? WfText("与设置中的当前语言同步。", "Uses the same language as Settings.")
+                : WfText("当前任务结束后可切换语言。", "Wait for the current task to finish before changing language.")));
 
             if (AutoTranslatorSettings.IsFetchingCloud && AutoTranslatorSettings.CloudFetchStartedUtcTicks > 0)
             {
@@ -54,14 +63,17 @@ namespace AutoTranslator_Core
             if (AutoTranslatorSettings.IsFetchingCloud)
             {
                 GUI.color = Color.yellow;
-                Widgets.Label(new Rect(headerRow.x + 310f, headerRow.y + 5f, headerRow.width - 310f, 24f),
-                    "ATC_Cloud_Fetching".Translate());
+                Rect status = new Rect(languageRect.xMax + 8f, headerRow.y,
+                    Mathf.Max(0f, headerRow.xMax - languageRect.xMax - 8f), headerRow.height);
+                string fetchingLabel = "ATC_Cloud_Fetching".Translate();
+                WorkflowUiStyle.SingleLineLabel(status, fetchingLabel, GameFont.Small);
+                TooltipHandler.TipRegion(status, fetchingLabel);
                 GUI.color = Color.white;
             }
             else
             {
-                if (WorkflowUiStyle.Button(new Rect(headerRow.xMax - 150f, headerRow.y, 150f, headerRow.height),
-                        "ATC_Cloud_Refresh".Translate(), WorkflowButtonStyle.Quiet))
+                if (WorkflowUiStyle.Button(new Rect(headerRow.xMax - refreshWidth, headerRow.y, refreshWidth, headerRow.height),
+                        refreshLabel, WorkflowButtonStyle.Quiet))
                 {
                     StartCloudRegistryFetch();
                 }
@@ -76,88 +88,62 @@ namespace AutoTranslator_Core
             GUI.color = Color.white;
 
             l.Gap(6f);
-            DrawCloudListTypeFilters(l);
-
-            l.Gap(6f);
-            Rect downloadRow = l.GetRect(34f);
-            const float downloadButtonGap = 10f;
-            float downloadButtonWidth = Mathf.Clamp(
-                (downloadRow.width - downloadButtonGap * 2f) / 3f, 180f, 250f);
-            Rect bestAvailableRect = new Rect(
-                downloadRow.x, downloadRow.y, downloadButtonWidth, 32f);
-            Rect downloadOptionsRect = new Rect(
-                bestAvailableRect.xMax + downloadButtonGap, downloadRow.y,
-                downloadButtonWidth, 32f);
-            Rect exclusionsRect = new Rect(
-                downloadOptionsRect.xMax + downloadButtonGap, downloadRow.y,
-                downloadButtonWidth, 32f);
-            if (!AutoTranslatorSettings.IsFetchingCloud)
-            {
-                GUI.color = new Color(0.45f, 1f, 0.65f);
-                if (WorkflowUiStyle.Button(bestAvailableRect, WfText("一键下载最佳可用译文", "Download best available"),
-                        WorkflowButtonStyle.Primary))
-                {
-                    ExecuteBatchDownload("Best");
-                }
-                GUI.color = Color.white;
-                if (Mouse.IsOver(bestAvailableRect))
-                {
-                    TooltipHandler.TipRegion(bestAvailableRect,
-                        WfText("按当前范围批量下载。云端选择顺序：汉化组精翻 > 人工精翻 > AI 译文；同类取最新版本。本地手动翻译保持最高优先级。",
-                            "Batch download for the current scope. Cloud priority: translation-group curated > human-curated > AI; newest wins within the same type. Local manual translations remain highest priority."));
-                }
-
-                string optionsLabel = AutoTranslatorSettings.CloudDownloadOptionsExpanded
-                    ? WfText("收起其他下载方式", "Hide other download methods")
-                    : WfText("其他下载方式", "Other download methods");
-                if (WorkflowUiStyle.Button(downloadOptionsRect, optionsLabel, WorkflowButtonStyle.Quiet))
-                {
-                    AutoTranslatorSettings.CloudDownloadOptionsExpanded =
-                        !AutoTranslatorSettings.CloudDownloadOptionsExpanded;
-                }
-            }
-            if (WorkflowUiStyle.Button(exclusionsRect,
-                    WfText("管理下载排除列表", "Download exclusions"), WorkflowButtonStyle.Quiet))
-            {
+            string bestLabel = WfText("下载最佳译文", "Download best");
+            string optionsLabel = AutoTranslatorSettings.CloudDownloadOptionsExpanded
+                ? WfText("下载方式  ▴", "Download options  ▴")
+                : WfText("下载方式  ▾", "Download options  ▾");
+            string exclusionsLabel = WfText("下载排除", "Download exclusions");
+            Rect[] downloadButtons = GetCloudActionRects(l, bestLabel, optionsLabel, exclusionsLabel);
+            bool canDownload = !AutoTranslatorSettings.IsFetchingCloud && !AutoTranslatorSettings.IsRunning;
+            if (WorkflowUiStyle.Button(downloadButtons[0], bestLabel, WorkflowButtonStyle.Primary, canDownload))
+                ExecuteBatchDownload("Best");
+            TooltipHandler.TipRegion(downloadButtons[0], canDownload
+                ? WfText("为已加载的 Mod 下载最佳可用译文。优先选择汉化组精翻，其次是人工精翻和 AI 译文。",
+                    "Download the best available translations for loaded mods, preferring group-curated, then human-curated, then AI.")
+                : WfText("请等当前任务或云端列表加载结束。", "Wait for the current task or the cloud list to finish loading."));
+            if (WorkflowUiStyle.Button(downloadButtons[1], optionsLabel))
+                AutoTranslatorSettings.CloudDownloadOptionsExpanded = !AutoTranslatorSettings.CloudDownloadOptionsExpanded;
+            if (WorkflowUiStyle.Button(downloadButtons[2], exclusionsLabel))
                 Find.WindowStack.Add(new Window_ModBlacklists(cloudDownloadOnly: true));
-            }
 
-            if (AutoTranslatorSettings.CloudDownloadOptionsExpanded && !AutoTranslatorSettings.IsFetchingCloud)
+            if (AutoTranslatorSettings.CloudDownloadOptionsExpanded)
             {
-                Rect downloadOptionsRow = l.GetRect(32f);
-                if (WorkflowUiStyle.Button(new Rect(
-                            downloadOptionsRow.x, downloadOptionsRow.y, downloadButtonWidth, 30f),
-                        WfText("仅下载汉化组精翻", "Translation-group only"), WorkflowButtonStyle.Quiet))
+                l.Gap(6f);
+                string groupLabel = WfText("仅下载汉化组精翻", "Translation-group only");
+                string humanLabel = WfText("仅下载人工精翻", "Human-curated only");
+                string aiLabel = WfText("仅下载 AI 译文", "AI only");
+                Rect[] options = GetCloudActionRects(l, groupLabel, humanLabel, aiLabel);
+                if (WorkflowUiStyle.Button(options[0], groupLabel, WorkflowButtonStyle.Quiet, canDownload))
                     ExecuteBatchDownload("Official_Group");
-                if (WorkflowUiStyle.Button(new Rect(
-                            downloadOptionsRow.x + downloadButtonWidth + downloadButtonGap,
-                            downloadOptionsRow.y, downloadButtonWidth, 30f),
-                        WfText("仅下载人工精翻", "Human-curated only"), WorkflowButtonStyle.Quiet))
+                if (WorkflowUiStyle.Button(options[1], humanLabel, WorkflowButtonStyle.Quiet, canDownload))
                     ExecuteBatchDownload("Manual");
-                if (WorkflowUiStyle.Button(new Rect(
-                            downloadOptionsRow.x + (downloadButtonWidth + downloadButtonGap) * 2f,
-                            downloadOptionsRow.y, downloadButtonWidth, 30f),
-                        WfText("仅下载 AI 译文", "AI only"), WorkflowButtonStyle.Quiet))
+                if (WorkflowUiStyle.Button(options[2], aiLabel, WorkflowButtonStyle.Quiet, canDownload))
                     ExecuteBatchDownload("AI_Auto");
             }
 
             l.Gap(5f);
             Rect orderRow = l.GetRect(30f);
-            Rect orderButtonRect = new Rect(
-                orderRow.x, orderRow.y, downloadButtonWidth, orderRow.height);
+            string orderLabel = "ATC_Cloud_OrderButton".Translate();
+            Rect orderButtonRect = new Rect(orderRow.x, orderRow.y,
+                Mathf.Min(orderRow.width, WorkflowUiStyle.ButtonWidth(orderLabel)), orderRow.height);
             if (WorkflowUiStyle.Button(orderButtonRect,
-                    "ATC_Cloud_OrderButton".Translate(), WorkflowButtonStyle.Quiet))
+                    orderLabel, WorkflowButtonStyle.Quiet))
             {
                 Find.WindowStack.Add(new Window_CloudTranslationOrder());
             }
             TooltipHandler.TipRegion(orderButtonRect, "ATC_Cloud_OrderButtonTip".Translate());
 
-            float parallelLabelX = orderRow.x + downloadButtonWidth + downloadButtonGap;
-            Widgets.Label(new Rect(parallelLabelX, orderRow.y + 4f, 190f, 24f),
+            const float parallelWidth = 300f;
+            Rect parallelRow = orderRow.xMax - orderButtonRect.xMax >= parallelWidth + 8f
+                ? new Rect(orderButtonRect.xMax + 8f, orderRow.y, orderRow.xMax - orderButtonRect.xMax - 8f, orderRow.height)
+                : l.GetRect(30f);
+            float parallelLabelX = parallelRow.x;
+            float parallelLabelWidth = Mathf.Min(parallelRow.width * 0.66f, 195f);
+            Widgets.Label(new Rect(parallelLabelX, parallelRow.y + 4f, parallelLabelWidth, 24f),
                 "ATC_Cloud_ParallelDownloads".Translate(Settings.CloudBatchDownloadConcurrency));
             int parallelDownloads = Mathf.RoundToInt(Widgets.HorizontalSlider(
-                new Rect(parallelLabelX + 195f, orderRow.y + 7f,
-                    Mathf.Max(100f, orderRow.xMax - parallelLabelX - 195f), 20f),
+                new Rect(parallelLabelX + parallelLabelWidth, parallelRow.y + 7f,
+                    parallelRow.width - parallelLabelWidth, 20f),
                 Settings.CloudBatchDownloadConcurrency,
                 1f,
                 4f,
@@ -189,29 +175,6 @@ namespace AutoTranslator_Core
                 Rect userRow = l.GetRect(26f);
                 Widgets.Label(new Rect(userRow.x, userRow.y + 3f, 90f, 24f), "ATC_Cloud_Nickname".Translate());
                 Settings.CloudNickname = Widgets.TextField(new Rect(userRow.x + 90f, userRow.y, 180f, 24f), Settings.CloudNickname);
-                if (WorkflowUiStyle.Button(new Rect(userRow.x + 290f, userRow.y, 160f, 26f),
-                        AutoTranslatorSettings.CloudShowMineOnly
-                            ? WfText("显示全部 Mod", "Show all mods")
-                            : WfText("我的上传记录", "My uploads"), WorkflowButtonStyle.Quiet))
-                {
-                    AutoTranslatorSettings.CloudShowMineOnly = !AutoTranslatorSettings.CloudShowMineOnly;
-                    _cachedCloudDisplayMods = null;
-                }
-
-                Rect uploadButtons = l.GetRect(32f);
-                if (WorkflowUiStyle.Button(new Rect(uploadButtons.x, uploadButtons.y, 170f, 30f),
-                        "ATC_Cloud_Btn_OpenWorkspace".Translate(), WorkflowButtonStyle.Quiet))
-                {
-                    string packPath = AutoTranslatorScanner.GetLocalPackPath();
-                    string workspaceRoot = System.IO.Path.Combine(packPath, "Upload_Workspace");
-                    DesktopFileOpener.OpenFolder(workspaceRoot, createIfMissing: true);
-                }
-                if (WorkflowUiStyle.Button(new Rect(uploadButtons.x + 180f, uploadButtons.y, 190f, 30f),
-                        WfText("上传贡献工作区", "Upload workspace"), WorkflowButtonStyle.Primary, !AutoTranslatorSettings.IsRunning))
-                    ExecuteBatchUpload(CloudBatchUploadSource.Workspace);
-                if (WorkflowUiStyle.Button(new Rect(uploadButtons.x + 380f, uploadButtons.y, 190f, 30f),
-                        WfText("上传当前本地译文", "Upload local pack"), WorkflowButtonStyle.Primary, !AutoTranslatorSettings.IsRunning))
-                    ExecuteBatchUpload(CloudBatchUploadSource.LocalPack);
 
                 Rect typeRow = l.GetRect(30f);
                 bool hasPrivilegeCode = !string.IsNullOrWhiteSpace(Settings.CloudAdminToken);
@@ -268,6 +231,31 @@ namespace AutoTranslator_Core
                         batchLogRect.width - 10f, batchLogRect.height), "ATC_Cloud_BatchUploadLogHint".Translate());
                     GUI.color = Color.white;
                 }
+
+                l.Gap(6f);
+                string workspaceLabel = "ATC_Cloud_Btn_OpenWorkspace".Translate();
+                string uploadWorkspaceLabel = WfText("上传工作区译文", "Upload workspace");
+                string uploadLocalLabel = WfText("上传本地译文", "Upload local pack");
+                Rect[] uploadButtons = GetCloudActionRects(l, workspaceLabel, uploadWorkspaceLabel, uploadLocalLabel);
+                if (WorkflowUiStyle.Button(uploadButtons[0], workspaceLabel))
+                {
+                    string workspaceRoot = Path.Combine(AutoTranslatorScanner.GetLocalPackPath(), "Upload_Workspace");
+                    DesktopFileOpener.OpenFolder(workspaceRoot, createIfMissing: true);
+                }
+                bool hasNickname = !string.IsNullOrWhiteSpace(Settings.CloudNickname);
+                bool canUpload = hasNickname && !AutoTranslatorSettings.IsRunning;
+                if (WorkflowUiStyle.Button(uploadButtons[1], uploadWorkspaceLabel, WorkflowButtonStyle.Primary, canUpload))
+                    ExecuteBatchUpload(CloudBatchUploadSource.Workspace);
+                if (WorkflowUiStyle.Button(uploadButtons[2], uploadLocalLabel, WorkflowButtonStyle.Primary, canUpload))
+                    ExecuteBatchUpload(CloudBatchUploadSource.LocalPack);
+                if (!canUpload)
+                {
+                    string disabledReason = hasNickname
+                        ? WfText("等当前任务结束后再上传。", "Wait for the current task to finish before uploading.")
+                        : WfText("请先填写贡献者昵称。", "Enter a contributor nickname first.");
+                    TooltipHandler.TipRegion(uploadButtons[1], disabledReason);
+                    TooltipHandler.TipRegion(uploadButtons[2], disabledReason);
+                }
             }
 
             l.Gap(10f);
@@ -280,32 +268,53 @@ namespace AutoTranslator_Core
         private const int CloudListTypeAi = 4;
         private const int CloudListTypeAll = CloudListTypeTranslationGroup | CloudListTypeHumanCurated | CloudListTypeAi;
 
+        private static Rect[] GetCloudActionRects(Listing_Standard listing, params string[] labels)
+        {
+            const float gap = 8f;
+            const float height = 32f;
+            Rect row = listing.GetRect(height);
+            var buttons = new Rect[labels.Length];
+            float x = row.x;
+            for (int i = 0; i < labels.Length; i++)
+            {
+                float width = Mathf.Min(row.width, WorkflowUiStyle.ButtonWidth(labels[i]));
+                if (x > row.x && x + width > row.xMax)
+                {
+                    listing.Gap(6f);
+                    row = listing.GetRect(height);
+                    x = row.x;
+                }
+                buttons[i] = new Rect(x, row.y, width, height);
+                x += width + gap;
+            }
+            return buttons;
+        }
+
         private static void DrawCloudListTypeFilters(Listing_Standard l)
         {
-            Rect row = l.GetRect(32f);
-            Widgets.Label(new Rect(row.x, row.y + 6f, 110f, 24f),
-                WfText("线上译文类型", "Online type"));
-
+            Widgets.Label(l.GetRect(22f), WfText("列表筛选", "Filter results"));
+            string allLabel = WfText("全部线上译文", "All online");
+            string groupLabel = WfText("汉化组精翻", "Translation group");
+            string humanLabel = WfText("人工精翻", "Human-curated");
+            string aiLabel = WfText("AI 译文", "AI");
+            Rect[] filters = GetCloudActionRects(l, "✓ " + allLabel, "✓ " + groupLabel,
+                "✓ " + humanLabel, "✓ " + aiLabel);
             int mask = NormalizeCloudListTypeMask(AutoTranslatorSettings.CloudListTranslationTypeMask);
-            if (DrawCloudListTypeFilterOption(new Rect(row.x + 110f, row.y, 150f, 30f),
-                    WfText("全部线上译文", "All online"), mask == CloudListTypeAll))
+            if (DrawCloudListTypeFilterOption(filters[0], allLabel, mask == CloudListTypeAll))
             {
                 SetCloudListTypeMask(CloudListTypeAll);
             }
-            if (DrawCloudListTypeFilterOption(new Rect(row.x + 270f, row.y, 160f, 30f),
-                    WfText("汉化组精翻", "Translation group"),
+            if (DrawCloudListTypeFilterOption(filters[1], groupLabel,
                     mask != CloudListTypeAll && (mask & CloudListTypeTranslationGroup) != 0))
             {
                 ToggleCloudListTypeMask(CloudListTypeTranslationGroup);
             }
-            if (DrawCloudListTypeFilterOption(new Rect(row.x + 440f, row.y, 150f, 30f),
-                    WfText("人工精翻", "Human-curated"),
+            if (DrawCloudListTypeFilterOption(filters[2], humanLabel,
                     mask != CloudListTypeAll && (mask & CloudListTypeHumanCurated) != 0))
             {
                 ToggleCloudListTypeMask(CloudListTypeHumanCurated);
             }
-            if (DrawCloudListTypeFilterOption(new Rect(row.x + 600f, row.y, 130f, 30f),
-                    WfText("AI 译文", "AI"),
+            if (DrawCloudListTypeFilterOption(filters[3], aiLabel,
                     mask != CloudListTypeAll && (mask & CloudListTypeAi) != 0))
             {
                 ToggleCloudListTypeMask(CloudListTypeAi);
@@ -317,7 +326,7 @@ namespace AutoTranslator_Core
             return WorkflowUiStyle.Button(
                 rect,
                 (selected ? "✓ " : string.Empty) + label,
-                selected ? WorkflowButtonStyle.Primary : WorkflowButtonStyle.Quiet);
+                selected ? WorkflowButtonStyle.ActiveTab : WorkflowButtonStyle.Quiet);
         }
 
         private static void ToggleCloudListTypeMask(int bit)
@@ -454,7 +463,8 @@ namespace AutoTranslator_Core
 
         // 這個方法負責繪製 雲端模組Row 介面。
         // EN: This method draws cloud mod row.
-        private void DrawCloudModRow(ModMetaData mod, Rect rowRect, Dictionary<string, List<CloudModRecord>> cloudLookup, string targetLangFolder)
+        private void DrawCloudModRow(ModMetaData mod, Rect rowRect, Dictionary<string, List<CloudModRecord>> cloudLookup,
+            string targetLangFolder, TargetLanguage targetLanguage)
         {
                 Widgets.DrawHighlightIfMouseover(rowRect);
                 bool isOfficialGamePackage = AutoTranslatorScanner.IsOfficialBaseGameOrDlcPackage(mod.PackageId);
@@ -570,10 +580,10 @@ namespace AutoTranslator_Core
                     Rect downloadBtn = new Rect(cursorX, rowRect.y + 5f, dlWidth, 30f);
                     GUI.color = new Color(0.6f, 1f, 0.6f);
                     if (WorkflowUiStyle.Button(downloadBtn, downloadLabel,
-                            WorkflowButtonStyle.Primary, true, GameFont.Tiny))
+                            WorkflowButtonStyle.Primary, !AutoTranslatorSettings.IsRunning, GameFont.Tiny))
                     {
                         CloudModRecord targetRecord = cloudRecord;
-                        string targetLanguageLabel = GetLangLabel(Settings.CloudTargetLang);
+                        string targetLanguageLabel = GetLangLabel(targetLanguage);
                         string message = WfText(
                             "即将从公共云端下载译文，并替换该 Mod 在 ATC 生成包中的现有本地译文文件。\n\n" +
                             "Mod：" + mod.Name + "\n" +
@@ -604,7 +614,7 @@ namespace AutoTranslator_Core
                                         Record = targetRecord
                                     }
                                 },
-                                targetLangFolder),
+                                targetLanguage),
                             WfText("取消", "Cancel"),
                             null,
                             WfText("确认云端下载", "Confirm cloud download")));
@@ -743,41 +753,46 @@ namespace AutoTranslator_Core
 
                 if (!string.IsNullOrWhiteSpace(Settings.CloudAdminToken) && cloudRecord != null)
                 {
-                    options.Add(new FloatMenuOption(WfText("管理员：删除这个云端版本", "Admin: delete cloud version"), () =>
-                    {
-                        string packageId = mod.PackageId;
-                        string displayName = mod.Name;
-                        string token = Settings.CloudAdminToken;
-                        string recordId = cloudRecord.RecordId;
-                        AutoTranslatorSettings.CloudUploadTarget = packageId + "_del";
-                        Task.Run(async () =>
-                        {
-                            bool success = await AutoTranslatorCloudClient.DeleteCloudRecordAsync(
-                                packageId, targetLangFolder, recordId, token);
-                            ATC_Dispatcher.RunOnMainThread(() =>
-                            {
-                                AutoTranslatorSettings.CloudUploadTarget = string.Empty;
-                                if (success)
-                                {
-                                    Messages.Message("ATC_Msg_DeleteCloudSuccess".Translate(displayName),
-                                        MessageTypeDefOf.PositiveEvent, false);
-                                    AutoTranslatorSettings.HasFetchedCloudThisSession = false;
-                                }
-                                else
-                                {
-                                    Messages.Message("ATC_Msg_DeleteCloudFailed".Translate(displayName),
-                                        MessageTypeDefOf.RejectInput, false);
-                                }
-                            });
-                        });
-                    }));
+                    options.Add(new FloatMenuOption(WfText("删除云端版本…", "Delete cloud version…"),
+                        string.IsNullOrEmpty(AutoTranslatorSettings.CloudUploadTarget)
+                            ? (Action)(() => ConfirmCloudRecordDeletion(cloudRecord, targetLangFolder, mod.Name))
+                            : null));
                 }
             }
 
             Find.WindowStack.Add(new FloatMenu(options));
         }
 
-        private void DrawOwnCloudRecordRow(CloudModRecord record, Rect rowRect, Dictionary<string, List<CloudModRecord>> cloudLookup, string targetLangFolder)
+        private static void ConfirmCloudRecordDeletion(CloudModRecord record, string targetLangFolder, string displayName)
+        {
+            string version = "v" + record.LatestVersion;
+            Find.WindowStack.Add(new Window_AtcDialog(
+                WfText($"删除 {displayName} 的云端译文 {version}（{targetLangFolder}）？",
+                    $"Delete the cloud translation {version} ({targetLangFolder}) for {displayName}?"),
+                WfText("删除版本", "Delete version"), () =>
+                {
+                    string token = Settings.CloudAdminToken;
+                    if (string.IsNullOrWhiteSpace(token) ||
+                        !string.IsNullOrEmpty(AutoTranslatorSettings.CloudUploadTarget)) return;
+                    AutoTranslatorSettings.CloudUploadTarget = record.PackageId + "_" + record.RecordId + "_del";
+                    Task.Run(async () =>
+                    {
+                        bool success = await AutoTranslatorCloudClient.DeleteCloudRecordAsync(
+                            record.PackageId, targetLangFolder, record.RecordId, token);
+                        ATC_Dispatcher.RunOnMainThread(() =>
+                        {
+                            AutoTranslatorSettings.CloudUploadTarget = string.Empty;
+                            if (success) AutoTranslatorSettings.HasFetchedCloudThisSession = false;
+                            Messages.Message((success ? "ATC_Msg_DeleteCloudSuccess" : "ATC_Msg_DeleteCloudFailed")
+                                    .Translate(displayName),
+                                success ? MessageTypeDefOf.PositiveEvent : MessageTypeDefOf.RejectInput, false);
+                        });
+                    });
+                }, WfText("取消", "Cancel"), buttonADestructive: true));
+        }
+
+        private void DrawOwnCloudRecordRow(CloudModRecord record, Rect rowRect, Dictionary<string, List<CloudModRecord>> cloudLookup,
+            string targetLangFolder, TargetLanguage targetLanguage)
         {
             if (record == null) return;
 
@@ -787,57 +802,28 @@ namespace AutoTranslator_Core
             if (localMod != null)
             {
                 AutoTranslatorSettings.SelectedCloudVersion[localMod.PackageId] = record;
-                DrawCloudModRow(localMod, rowRect, cloudLookup, targetLangFolder);
+                DrawCloudModRow(localMod, rowRect, cloudLookup, targetLangFolder, targetLanguage);
                 return;
             }
 
             Widgets.DrawHighlightIfMouseover(rowRect);
 
-            float btnWidth = 85f;
             float cursorX = rowRect.xMax - 5f;
             if (!string.IsNullOrEmpty(Settings.CloudAdminToken))
             {
-                cursorX -= btnWidth;
-                Rect deleteCloudBtn = new Rect(cursorX, rowRect.y + 5f, btnWidth - 5f, 30f);
+                string deleteLabel = WfText("删除云端版本…", "Delete cloud version…");
                 string deleteKey = record.PackageId + "_" + record.RecordId + "_del";
-                if (AutoTranslatorSettings.CloudUploadTarget == deleteKey)
+                bool deleting = AutoTranslatorSettings.CloudUploadTarget == deleteKey;
+                float buttonWidth = WorkflowUiStyle.ButtonWidth(deleteLabel, GameFont.Tiny);
+                cursorX -= buttonWidth;
+                Rect deleteCloudBtn = new Rect(cursorX, rowRect.y + 5f, buttonWidth, 30f);
+                if (WorkflowUiStyle.Button(deleteCloudBtn,
+                        deleting ? WfText("删除中…", "Deleting…") : deleteLabel,
+                        WorkflowButtonStyle.Stop, string.IsNullOrEmpty(AutoTranslatorSettings.CloudUploadTarget), GameFont.Tiny))
                 {
-                    GUI.color = Color.red;
-                    Text.Anchor = TextAnchor.MiddleCenter;
-                    Widgets.Label(deleteCloudBtn, "ATC_Cloud_Deleting".Translate());
-                    Text.Anchor = TextAnchor.UpperLeft;
+                    string displayName = string.IsNullOrWhiteSpace(record.ModName) ? record.PackageId : record.ModName;
+                    ConfirmCloudRecordDeletion(record, targetLangFolder, displayName);
                 }
-                else
-                {
-                    GUI.color = new Color(1f, 0.3f, 0.3f);
-                    if (WorkflowUiStyle.Button(deleteCloudBtn, "ATC_Cloud_Btn_DeleteCloud".Translate(),
-                            WorkflowButtonStyle.Stop, true, GameFont.Tiny))
-                    {
-                        AutoTranslatorSettings.CloudUploadTarget = deleteKey;
-
-                        string pid = record.PackageId;
-                        string lang = targetLangFolder;
-                        string token = Settings.CloudAdminToken;
-                        string recId = record.RecordId;
-                        string displayName = string.IsNullOrWhiteSpace(record.ModName) ? record.PackageId : record.ModName;
-                        System.Threading.Tasks.Task.Run(async () => {
-                            bool success = await AutoTranslatorCloudClient.DeleteCloudRecordAsync(pid, lang, recId, token);
-                            ATC_Dispatcher.RunOnMainThread(() => {
-                                AutoTranslatorSettings.CloudUploadTarget = "";
-                                if (success)
-                                {
-                                    Messages.Message("ATC_Msg_DeleteCloudSuccess".Translate(displayName), MessageTypeDefOf.PositiveEvent, false);
-                                    AutoTranslatorSettings.HasFetchedCloudThisSession = false;
-                                }
-                                else
-                                {
-                                    Messages.Message("ATC_Msg_DeleteCloudFailed".Translate(displayName), MessageTypeDefOf.RejectInput, false);
-                                }
-                            });
-                        });
-                    }
-                }
-                GUI.color = Color.white;
                 cursorX -= 5f;
             }
 

@@ -58,6 +58,13 @@ namespace AutoTranslator_Core.Workflow
             new WorkflowSourceStateSummary { SourceDomain = CandidateSourceDomain.Dll };
     }
 
+    internal sealed class WorkflowAnalysisUpdate
+    {
+        internal string ModIdentity;
+        internal string TargetLanguage;
+        internal WorkflowAnalysisSourceSummary Analysis;
+    }
+
     public sealed class WorkflowAnalysisSourceSummary
     {
         public CandidateSourceDomain SourceDomain { get; set; }
@@ -97,12 +104,13 @@ namespace AutoTranslator_Core.Workflow
         public int PageIndex { get; set; }
         public int PageSize { get; set; } = 100;
         public bool HasMore { get; set; }
-        public string QueryKey { get; set; } = string.Empty;
     }
 
     public sealed class WorkflowCandidateEditorItem
     {
         public string CandidateId { get; set; } = string.Empty;
+        public string ModIdentity { get; set; } = string.Empty;
+        public string PackageId { get; set; } = string.Empty;
         public CandidateSourceDomain SourceDomain { get; set; }
         public string EntryKind { get; set; } = string.Empty;
         public string LogicalLocator { get; set; } = string.Empty;
@@ -115,6 +123,7 @@ namespace AutoTranslator_Core.Workflow
         public CandidateClassification AiClassification { get; set; }
         public bool AiClassificationIsCurrent { get; set; }
         public bool OfficialKeyedLocalization { get; set; }
+        public bool SourceAlreadyTargetLanguage { get; set; }
         public CandidateClassification ManualClassification { get; set; }
         public CandidateClassification EffectiveClassification { get; set; }
         public ClassificationLayer? EffectiveLayer { get; set; }
@@ -130,6 +139,12 @@ namespace AutoTranslator_Core.Workflow
     {
         public WorkflowWorkbenchSnapshot GetWorkbenchSnapshot(
             IList<WorkflowModMetadataSnapshot> mods)
+        {
+            return GetWorkbenchSnapshot(mods, WorkflowRuntimeSettings.DllWorkflowApplicable);
+        }
+
+        internal WorkflowWorkbenchSnapshot GetWorkbenchSnapshot(
+            IList<WorkflowModMetadataSnapshot> mods, bool includeDll)
         {
             EnsureDatabaseInitialized();
             string targetLanguage = WorkflowRuntimeSettings.GetTargetLanguageFolder();
@@ -149,22 +164,22 @@ namespace AutoTranslator_Core.Workflow
                 .Where(item => !item.IsProtectedSystemPackage)
                 .Select(item => item.ModIdentity)
                 .Distinct(StringComparer.Ordinal).ToList();
+            AutoTranslatorSettings.AddLog(AutoTranslatorMod.WfText(
+                $"正在读取 {identities.Count} 个 Mod 的工作台统计。",
+                $"Loading workbench statistics for {identities.Count} mods."));
             Stopwatch databaseTimer = Stopwatch.StartNew();
             Dictionary<string, Dictionary<CandidateSourceDomain, WorkbenchModAggregate>> aggregatesByMod =
-                _repository.GetWorkbenchModAggregates(identities, targetLanguage)
+                _repository.GetWorkbenchModAggregates(identities, targetLanguage, includeDll)
                     .GroupBy(item => item.ModIdentity, StringComparer.Ordinal)
                     .ToDictionary(
                         group => group.Key,
                         group => group.ToDictionary(item => item.SourceDomain),
                         StringComparer.Ordinal);
+            long aggregateMs = databaseTimer.ElapsedMilliseconds;
             Dictionary<string, HashSet<CandidateSourceDomain>> analysisByMod =
-                _repository.GetCompletedAnalysisDomains(identities);
+                _repository.GetCompletedAnalysisDomains(identities, targetLanguage, includeDll);
             Dictionary<string, Dictionary<CandidateSourceDomain, AnalysisRunStatusSummary>>
-                analysisStatusesByMod = _repository.GetLatestAnalysisRunStatuses(identities);
-            databaseTimer.Stop();
-            AutoTranslatorSettings.AddDebugLog(
-                "workflow.workbench.phase database-summary elapsed_ms=" +
-                databaseTimer.ElapsedMilliseconds + " mods=" + identities.Count);
+                analysisStatusesByMod = _repository.GetLatestAnalysisRunStatuses(identities, targetLanguage, includeDll);
 
             foreach (WorkflowModMetadataSnapshot mod in installed)
             {
@@ -210,6 +225,10 @@ namespace AutoTranslator_Core.Workflow
             snapshot.Mods = snapshot.Mods
                 .OrderBy(mod => mod.DisplayName, StringComparer.CurrentCultureIgnoreCase)
                 .ToList();
+            databaseTimer.Stop();
+            AutoTranslatorSettings.AddLog(AutoTranslatorMod.WfText(
+                $"工作台读取完成，共 {databaseTimer.Elapsed.TotalSeconds:F1} 秒，候选汇总 {aggregateMs / 1000d:F1} 秒。",
+                $"Workbench loaded in {databaseTimer.Elapsed.TotalSeconds:F1}s, including {aggregateMs / 1000d:F1}s for candidate totals."));
             return snapshot;
         }
 
@@ -280,26 +299,25 @@ namespace AutoTranslator_Core.Workflow
             int translationFilter = 0,
             int pageIndex = 0,
             int pageSize = 100,
-            bool requireManualClassification = false)
+            bool requireManualClassification = false,
+            ICollection<string> allModIdentities = null,
+            string targetLanguage = null)
         {
-            if (string.IsNullOrWhiteSpace(modIdentity))
+            if (allModIdentities == null && string.IsNullOrWhiteSpace(modIdentity))
                 throw new ArgumentException("Mod identity is required.", nameof(modIdentity));
             EnsureDatabaseInitialized();
-            string targetLanguage = WorkflowRuntimeSettings.GetTargetLanguageFolder();
+            targetLanguage = targetLanguage ?? WorkflowRuntimeSettings.GetTargetLanguageFolder();
             WorkflowEditorSnapshot snapshot = new WorkflowEditorSnapshot
             {
                 ModIdentity = modIdentity,
                 PackageId = packageId ?? string.Empty,
                 DisplayName = displayName ?? packageId ?? string.Empty
             };
-            snapshot.QueryKey = string.Join("\n", modIdentity, search ?? string.Empty,
-                classification?.ToString() ?? string.Empty, translationFilter.ToString(), pageIndex.ToString(),
-                requireManualClassification ? "manual" : string.Empty);
             CandidatePage page = _repository.GetEditorCandidatePage(
                 modIdentity, targetLanguage, search, classification, translationFilter,
                 checked(Math.Max(0, pageIndex) * Math.Max(1, Math.Min(500, pageSize))),
                 Math.Max(1, Math.Min(500, pageSize)) * 2,
-                requireManualClassification);
+                requireManualClassification, allModIdentities);
             snapshot.TotalCount = page.TotalCount;
             snapshot.PageIndex = Math.Max(0, pageIndex);
             snapshot.PageSize = Math.Max(1, Math.Min(500, pageSize));
@@ -308,6 +326,8 @@ namespace AutoTranslator_Core.Workflow
                 .Select(candidate => new WorkflowCandidateEditorItem
                 {
                     CandidateId = candidate.CandidateId,
+                    ModIdentity = candidate.ModIdentity,
+                    PackageId = candidate.PackageId,
                     SourceDomain = candidate.SourceDomain,
                     EntryKind = candidate.EntryKind,
                     LogicalLocator = candidate.LogicalLocator,
@@ -327,6 +347,7 @@ namespace AutoTranslator_Core.Workflow
                     EffectiveClassification = candidate.EffectiveClassification,
                     EffectiveLayer = ClassificationFlagsCodec.GetEffectiveLayer(candidate),
                     OfficialKeyedLocalization = ClassificationFlagsCodec.IsOfficialKeyedLocalization(candidate),
+                    SourceAlreadyTargetLanguage = ClassificationFlagsCodec.IsSourceAlreadyTargetLanguage(candidate),
                     TranslationState = candidate.TranslationState,
                     TranslationOrigin = candidate.TranslationOrigin,
                     TranslationIsCurrent = WorkflowIdentity.IsTranslationCurrent(candidate),

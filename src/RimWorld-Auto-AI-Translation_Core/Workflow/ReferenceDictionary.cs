@@ -23,6 +23,8 @@ namespace AutoTranslator_Core.Workflow
 
     internal static class ReferenceDictionaryPrompt
     {
+        internal const int MaxCharacters = 3200;
+
         internal static string Build(IList<ReferenceDictionaryEntry> entries, IList<CandidateRecord> candidates)
         {
             var relevant = (entries ?? new List<ReferenceDictionaryEntry>())
@@ -55,7 +57,7 @@ namespace AutoTranslator_Core.Workflow
                     origin = entry.IsBuiltIn ? "built-in" : "user"
                 })).ToList();
                 int groupLength = lines.Sum(line => line.Length + Environment.NewLine.Length);
-                if (length + groupLength > 3200 || count + lines.Count > 24) continue;
+                if (length + groupLength > MaxCharacters || count + lines.Count > 24) continue;
                 foreach (string line in lines) body.AppendLine(line);
                 length += groupLength; count += lines.Count;
             }

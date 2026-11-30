@@ -36,9 +36,10 @@ namespace AutoTranslator_Core
 
         // 這個方法負責取得 Base網址 資料。
         // EN: This method gets base URL.
-        private static string GetBaseUrl(ApiKeyConfig config)
+        private static string GetBaseUrl(ApiKeyConfig config, TranslatorProvider? requestProvider = null)
         {
-            if (Player2LocalApi.IsEnabled(config))
+            TranslatorProvider provider = requestProvider ?? config.Provider;
+            if (provider == TranslatorProvider.Player2)
                 return Player2LocalApi.NormalizeBaseUrl(config.CustomBaseUrl);
             string custom = CleanInput(config.CustomBaseUrl);
             if (!string.IsNullOrEmpty(custom))
@@ -73,7 +74,7 @@ namespace AutoTranslator_Core
                 }
             }
 
-            if (config.Provider == TranslatorProvider.DeepL)
+            if (provider == TranslatorProvider.DeepL)
             {
                 return (!string.IsNullOrEmpty(config.Key) && config.Key.Trim().EndsWith(":fx"))
                     ? "https://api-free.deepl.com/v2"
@@ -81,7 +82,7 @@ namespace AutoTranslator_Core
             }
 
 
-            if (ProviderRegistry.TryGetValue(config.Provider, out var def))
+            if (ProviderRegistry.TryGetValue(provider, out var def))
             {
                 return def.BaseUrl;
             }

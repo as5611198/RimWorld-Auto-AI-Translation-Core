@@ -23,10 +23,10 @@ namespace AutoTranslator_Core
     public static partial class AutoTranslatorAPI
     {
         internal static JObject PrepareProviderChatPayload(
-            JObject payload, TranslatorProvider provider, bool usePlayer2Protocol)
+            JObject payload, TranslatorProvider provider)
         {
             if (provider == TranslatorProvider.MiMo) return MiMoApi.PrepareChatPayload(payload);
-            if (provider == TranslatorProvider.Custom_OpenAI && usePlayer2Protocol)
+            if (provider == TranslatorProvider.Player2)
                 return Player2LocalApi.PrepareChatPayload(payload);
             return payload;
         }

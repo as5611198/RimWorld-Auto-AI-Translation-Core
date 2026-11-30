@@ -23,7 +23,7 @@ namespace AutoTranslator_Core
         {
             if (config == null) return "";
             return $"{config.Provider}|{CleanInput(config.CustomBaseUrl)}|{CleanInput(config.Key)}|" +
-                   $"{config.UsePlayer2Protocol}|{(config.Player2GameClientId ?? string.Empty).Trim()}";
+                   (config.Player2GameClientId ?? string.Empty).Trim();
         }
 
         // 這個方法負責處理 自動取得For設定 相關流程。
@@ -95,7 +95,8 @@ namespace AutoTranslator_Core
             if (config == null) return;
             if (!config.Enabled) return;
             if (config.IsFetching && !force) return;
-            if (Player2LocalApi.IsEnabled(config))
+            TranslatorProvider provider = config.Provider;
+            if (provider == TranslatorProvider.Player2)
             {
                 // The local client owns model selection; /models is not part of this protocol.
                 ResetModelFetchState(config, clearModels: true);
@@ -123,7 +124,7 @@ namespace AutoTranslator_Core
                                                GetModelFetchFingerprint(config) != fetchFingerprint;
             config.FetchedModels.Clear();
 
-            if (config.Provider == TranslatorProvider.DeepL)
+            if (provider == TranslatorProvider.DeepL)
             {
                 Task.Run(() =>
                 {
@@ -160,8 +161,8 @@ namespace AutoTranslator_Core
                 {
                     if (fetchCancelled()) return;
                     string apiKey = CleanInput(config.Key);
-                    string baseUrl = GetBaseUrl(config);
-                    bool isGoogleRaw = config.Provider == TranslatorProvider.Google;
+                    string baseUrl = GetBaseUrl(config, provider);
+                    bool isGoogleRaw = provider == TranslatorProvider.Google;
                     string url = BuildModelsUrl(config, baseUrl, apiKey, isGoogleRaw);
 
                     int maxRetries = 2;
@@ -169,7 +170,7 @@ namespace AutoTranslator_Core
                     {
                         if (fetchCancelled()) return;
 #if RIMWORLD_1_7
-                        var headers = ApiRequestHeaders.Build(config.Provider, apiKey);
+                        var headers = ApiRequestHeaders.Build(provider, apiKey);
                         headers["Accept"] = "application/json";
                         var resHolder = await NativeHttpTransport.SendAsync(
                             url, "GET", null, headers, 15, fetchCancelled, false, true);
@@ -191,7 +192,7 @@ namespace AutoTranslator_Core
                                 request.timeout = 15;
                                 request.SetRequestHeader("Accept", "application/json");
 
-                                foreach (var header in ApiRequestHeaders.Build(config.Provider, apiKey))
+                                foreach (var header in ApiRequestHeaders.Build(provider, apiKey))
                                     request.SetRequestHeader(header.Key, header.Value);
 
                                 var operation = request.SendWebRequest();

@@ -86,8 +86,8 @@ namespace AutoTranslator_Core
                                (_clearAiReview || _clearManualClassification ||
                                 (_includeLocalAiTranslation && _clearLocalAiTranslation));
             const float buttonWidth = 150f;
-            Rect cancelRect = new Rect(inRect.width - buttonWidth, inRect.height - 42f, buttonWidth, 36f);
-            Rect confirmRect = new Rect(cancelRect.x - 10f - buttonWidth, cancelRect.y, buttonWidth, 36f);
+            Rect confirmRect = new Rect(inRect.width - buttonWidth, inRect.height - 42f, buttonWidth, 36f);
+            Rect cancelRect = new Rect(confirmRect.x - 10f - buttonWidth, confirmRect.y, buttonWidth, 36f);
             if (WorkflowUiStyle.Button(cancelRect,
                     AutoTranslatorMod.WfText("取消", "Cancel"), WorkflowButtonStyle.Quiet))
                 Close();

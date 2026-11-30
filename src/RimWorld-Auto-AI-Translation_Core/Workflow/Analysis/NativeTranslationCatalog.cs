@@ -31,6 +31,7 @@ namespace AutoTranslator_Core.Workflow.Analysis
         public string DefType = string.Empty;
         public string EntryKey = string.Empty;
         public string Text = string.Empty;
+        internal string TextHash;
     }
 
     internal sealed class NativeTranslationCatalog
@@ -91,6 +92,7 @@ namespace AutoTranslator_Core.Workflow.Analysis
                 _repository.SynchronizeModCatalog(installed.Select(Describe).ToList(), token);
                 string language = WorkflowRuntimeSettings.GetTargetLanguageFolder();
                 TargetLanguage languageOption = WorkflowRuntimeSettings.GetTargetLanguage();
+                Dictionary<string, string> completedScans = _repository.GetCompletedNativeTranslationScans(language);
                 string generatedRoot = AutoTranslatorScanner.GetLocalPackPath().TrimEnd('\\', '/');
                 loaded = loaded.Where(mod => !WorkflowPath.Comparer.Equals(
                     mod.RootDir.FullName.TrimEnd('\\', '/'), generatedRoot)).ToList();
@@ -128,14 +130,15 @@ namespace AutoTranslator_Core.Workflow.Analysis
                                 Path.Combine(source.RootPath, "LoadFolders.xml") })
                             .Where(File.Exists).Distinct(WorkflowPath.Comparer)
                             .OrderBy(path => path, WorkflowPath.Comparer).ToList();
-                        string fingerprint = WorkflowIdentity.HashText("native-1\n" + source.RootPath + "\n" +
+                        string fingerprint = WorkflowIdentity.HashText("native-2\n" + source.RootPath + "\n" +
                             source.VersionLabel + "\n" + language + "\n" + string.Join("\n", versionFiles.Select(path =>
                             {
                                 token.ThrowIfCancellationRequested();
                                 FileInfo info = new FileInfo(path);
                                 return path + "|" + info.Length + "|" + info.LastWriteTimeUtc.Ticks;
                             })));
-                        if (_repository.HasNativeTranslationScan(source.ModIdentity, language, fingerprint))
+                        if (completedScans.TryGetValue(source.ModIdentity, out string scannedFingerprint) &&
+                            scannedFingerprint == fingerprint)
                             reused++;
                         else
                         {
@@ -182,13 +185,20 @@ namespace AutoTranslator_Core.Workflow.Analysis
                             currentFile = string.Empty;
                             _repository.ReplaceNativeTranslationScan(source.ModIdentity, language, fingerprint, entries,
                                 string.Join("\n", fileErrors));
-                            if (fileErrors.Count > 0) failed++;
+                            if (fileErrors.Count == 0)
+                                completedScans[source.ModIdentity] = fingerprint;
+                            else
+                            {
+                                completedScans.Remove(source.ModIdentity);
+                                failed++;
+                            }
                         }
                     }
                     catch (OperationCanceledException) { throw; }
                     catch (Exception ex)
                     {
                         _repository.FailNativeTranslationScan(source.ModIdentity, language, ex.Message);
+                        completedScans.Remove(source.ModIdentity);
                         failed++;
                         AutoTranslatorSettings.AddWarningLog(
                             "原生译文读取失败，继续分析其他内容：" + source.DisplayName +

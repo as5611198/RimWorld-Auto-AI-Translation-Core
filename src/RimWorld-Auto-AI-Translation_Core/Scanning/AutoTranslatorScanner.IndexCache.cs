@@ -114,7 +114,8 @@ namespace AutoTranslator_Core
                     return false;
                 }
 
-                dict = TranslationXmlDictionaryParser.Parse(doc.DocumentElement);
+                dict = TranslationXmlDictionaryParser.Parse(
+                    doc.DocumentElement, TranslationXmlDictionaryParser.IsDefInjectedPath(filePath));
 
                 return true;
             }

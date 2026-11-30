@@ -72,12 +72,16 @@ namespace AutoTranslator_Core.Workflow
                                 sourceDirectory, packageId, file.Key, values, provenance);
                         }
                     }, token);
+                    if (edits.Count > 0)
+                        AutoTranslatorSettings.AddLog(
+                            AutoTranslatorMod.WfText("✓ 云端预览的译文修改已保存。", "✓ Translation edits from the upload preview saved."),
+                            resultSaved: true);
                     AutoTranslatorScanner.NotifyTranslationFilesChanged(sourceDirectory);
                     UIInterceptor.ResetProbeCaches();
                     if (string.Equals(language, WorkflowRuntimeSettings.GetTargetLanguageFolder(),
                             StringComparison.OrdinalIgnoreCase) &&
                         !await RefreshEditedTranslationAsync(CandidateSourceDomain.Xml))
-                        throw new InvalidOperationException("译文已保存，但游戏内刷新失败，请重试热重载。");
+                        throw new InvalidOperationException("译文已保存。游戏应用译文时出错，详情见日志。");
                 }, CancellationToken.None);
         }
     }

@@ -4,6 +4,8 @@
 
 续作审阅与缺漏补齐更新至 2026-11-03，详见[记录](./rw17-followup-static-review-2026-11-02.md)。
 
+2026-11-27 起，Player2 的设置入口和旧配置迁移以[当前设计](../designs/v4-five-stage-independent-translation-workflow.md#2026-10-30-api-功能与云端身份补充)为准。
+
 对照上游 `codex/rimworld-1.7-support` 的 `7af6ef8bac048744bff0fda2a06a7e45572ddc11`，迁移用户本轮确认的功能。没有合并整个分支，没有调用模型测试接口，没有替换 DLL、打包或推送。
 
 ## 1. 网络传输的历史结论

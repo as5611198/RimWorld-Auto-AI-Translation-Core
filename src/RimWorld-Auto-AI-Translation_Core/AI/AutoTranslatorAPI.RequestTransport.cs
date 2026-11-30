@@ -19,8 +19,7 @@ namespace AutoTranslator_Core
             TranslatorProvider provider,
             int timeoutSeconds,
             Func<bool> additionalCancellation = null,
-            string player2GameClientId = null,
-            bool usePlayer2Protocol = false)
+            string player2GameClientId = null)
         {
             int safeTimeoutSeconds = Math.Max(1, timeoutSeconds);
             TranslationUsageRequestContext requestContext =
@@ -125,7 +124,7 @@ namespace AutoTranslator_Core
                 // boundary. The native task completes only after its request is disposed.
                 response = await NativeHttpTransport.SendAsync(
                     url, "POST", System.Text.Encoding.UTF8.GetBytes(jsonPayload ?? string.Empty),
-                    ApiRequestHeaders.Build(provider, apiKey, player2GameClientId, usePlayer2Protocol),
+                    ApiRequestHeaders.Build(provider, apiKey, player2GameClientId),
                     safeTimeoutSeconds, () => IsRequestCancellationRequested(additionalCancellation),
                     translationRequest: true,
                     onSendStarted: () =>
@@ -169,8 +168,7 @@ namespace AutoTranslator_Core
                             safeTimeoutSeconds,
                             completion,
                             networkSendStarted,
-                            player2GameClientId,
-                            usePlayer2Protocol);
+                            player2GameClientId);
                         AutoTranslatorSettings.AddDebugLog(
                             "Request dispatched to Unity transport. Provider=" + provider +
                             ", RequestId=" + requestId + ", TimeoutSeconds=" + safeTimeoutSeconds + ".");

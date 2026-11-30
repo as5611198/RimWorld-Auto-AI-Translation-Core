@@ -6,6 +6,7 @@ using AutoTranslator_Core.Workflow.Persistence;
 using AutoTranslator_Core.Workflow.Synchronization;
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -26,7 +27,7 @@ namespace AutoTranslator_Core.Workflow
         private readonly LanguageModelGateway _modelGateway;
         private readonly TranslationFileSynchronizer _synchronizer;
         private readonly ManualTranslationService _manualTranslation;
-        private readonly ITranslationOutputStore _output;
+        private readonly CompositeTranslationOutputStore _output;
         private readonly WorkflowConfigurationStore _configuration;
         private readonly object _initializationGate = new object();
         private bool _databaseInitialized;
@@ -338,62 +339,122 @@ namespace AutoTranslator_Core.Workflow
             string targetLanguage,
             CancellationToken cancellationToken)
         {
-            const int pageSize = 500;
-            int total = _repository.CountCurrentManagedTranslations(targetLanguage);
+            const int filesPerBatch = 32;
+            const int entriesPerBatch = 4096;
+            var timer = Stopwatch.StartNew();
+            var writeTimer = new Stopwatch();
+            var xmlFiles = new Dictionary<string, RuntimeTranslationOutputFile>(WorkflowPath.Comparer);
+            var dllFile = new RuntimeTranslationOutputFile();
+            var storedPaths = new Dictionary<(CandidateSourceDomain, string), RuntimeTranslationOutputFile>();
+            int total = 0;
+            foreach (var file in _repository.CountCurrentManagedTranslationsByFile(targetLanguage, cancellationToken))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                RuntimeTranslationOutputFile output = dllFile;
+                if (file.Domain == CandidateSourceDomain.Xml)
+                {
+                    string path = _output.GetXmlOutputPath(file.RelativePath);
+                    if (!xmlFiles.TryGetValue(path, out output))
+                    {
+                        output = new RuntimeTranslationOutputFile();
+                        xmlFiles.Add(path, output);
+                    }
+                }
+                output.RemainingEntries += file.Count;
+                storedPaths.Add((file.Domain, file.RelativePath), output);
+                total += file.Count;
+            }
+
             int completed = 0;
             int xml = 0;
             int dll = 0;
-            string afterCandidateId = string.Empty;
-            WorkflowTaskCoordinator.Instance.ReportProgress(
-                0, total, string.Empty,
-                "从数据库重建已保存译文 0/" + total,
-                subCompletedUnits: 0, subTotalUnits: total,
-                writeRuntimeLog: false);
-            while (true)
+            object progressLock = new object();
+            void ReportProgress()
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                List<CandidateRecord> page = _repository.GetCurrentManagedTranslationsPage(
-                    targetLanguage, afterCandidateId, pageSize);
-                if (page.Count == 0) break;
-                List<TranslationOutputWrite> writes = new List<TranslationOutputWrite>(page.Count);
-                foreach (CandidateRecord candidate in page)
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    writes.Add(new TranslationOutputWrite
-                    {
-                        Candidate = candidate,
-                        TranslatedText = candidate.TranslationText,
-                        Origin = candidate.TranslationOrigin,
-                        Target = new TranslationWriteTarget
-                        {
-                            RelativePath = candidate.TranslationFileRelativePath,
-                            EntryKey = candidate.TranslationEntryKey
-                        }
-                    });
-                    if (candidate.SourceDomain == CandidateSourceDomain.Dll) dll++;
-                    else xml++;
-                }
-                _output.WriteBatch(writes, targetLanguage);
-                completed += page.Count;
-                afterCandidateId = page[page.Count - 1].CandidateId;
                 WorkflowTaskCoordinator.Instance.ReportProgress(
                     completed, total, string.Empty,
                     "从数据库重建已保存译文 " + completed + "/" + total,
                     subCompletedUnits: completed, subTotalUnits: total,
                     writeRuntimeLog: false);
             }
+            void RecordWrittenFile(CandidateSourceDomain domain, int count)
+            {
+                lock (progressLock)
+                {
+                    if (domain == CandidateSourceDomain.Dll) dll += count;
+                    else xml += count;
+                    completed += count;
+                    ReportProgress();
+                }
+            }
+
+            var batch = new List<List<TranslationOutputWrite>>(filesPerBatch);
+            int bufferedEntries = 0;
+            void WriteBufferedFiles()
+            {
+                if (batch.Count == 0) return;
+                cancellationToken.ThrowIfCancellationRequested();
+                writeTimer.Start();
+                _output.RebuildFiles(batch, targetLanguage, RecordWrittenFile, cancellationToken);
+                writeTimer.Stop();
+                batch.Clear();
+                bufferedEntries = 0;
+            }
+
+            ReportProgress();
+            foreach (CandidateRecord candidate in _repository.ReadCurrentManagedTranslations(targetLanguage, cancellationToken))
+            {
+                if (!storedPaths.TryGetValue((candidate.SourceDomain, candidate.TranslationFileRelativePath), out var file) ||
+                    file.RemainingEntries <= 0)
+                    throw new InvalidOperationException("The saved translation file counts changed during rebuild.");
+
+                if (file.Writes == null) file.Writes = new List<TranslationOutputWrite>();
+                file.Writes.Add(new TranslationOutputWrite
+                {
+                    Candidate = candidate,
+                    TranslatedText = candidate.TranslationText,
+                    Origin = candidate.TranslationOrigin,
+                    Target = new TranslationWriteTarget
+                    {
+                        RelativePath = candidate.TranslationFileRelativePath,
+                        EntryKey = candidate.TranslationEntryKey
+                    }
+                });
+                if (--file.RemainingEntries != 0) continue;
+
+                List<TranslationOutputWrite> writes = file.Writes;
+                file.Writes = null;
+                // Preserve candidate order even when old records spell the same path differently.
+                writes.Sort((left, right) => string.CompareOrdinal(left.Candidate.CandidateId, right.Candidate.CandidateId));
+                // The batch limits how many files wait for a writer. A single file is never split by it.
+                if (bufferedEntries + writes.Count > entriesPerBatch) WriteBufferedFiles();
+                batch.Add(writes);
+                bufferedEntries += writes.Count;
+                if (batch.Count == filesPerBatch || bufferedEntries >= entriesPerBatch) WriteBufferedFiles();
+            }
+            WriteBufferedFiles();
+            cancellationToken.ThrowIfCancellationRequested();
             if (completed != total)
                 throw new InvalidOperationException(
-                    "Saved translation paging ended early: " + completed + "/" + total + ".");
+                    "Saved translation rebuild ended early: " + completed + "/" + total + ".");
             AutoTranslatorSettings.AddLog(
                 "已从数据库重建已保存译文：共 " + completed +
                 " 条（XML " + xml + "，DLL " + dll + "）");
+            AutoTranslatorSettings.AddLog(
+                $"重建译文处理了 {xmlFiles.Count} 份 XML，耗时 {timer.Elapsed.TotalSeconds:F1} 秒，" +
+                $"其中准备和写入文件用时 {writeTimer.Elapsed.TotalSeconds:F1} 秒。");
             return new RuntimeTranslationMaterializationSummary
             {
                 Total = completed,
                 Xml = xml,
                 Dll = dll
             };
+        }
+
+        private sealed class RuntimeTranslationOutputFile
+        {
+            public int RemainingEntries;
+            public List<TranslationOutputWrite> Writes;
         }
 
         private sealed class RuntimeTranslationMaterializationSummary
@@ -452,11 +513,13 @@ namespace AutoTranslator_Core.Workflow
             CancellationToken cancellationToken = default(CancellationToken))
         {
             List<ModMetaData> targets = WorkflowStepSelection.FilterTranslationTargets(mods);
+            bool reviewEnabled = options?.OneClickAiReviewEnabled ??
+                AutoTranslatorMod.Settings?.EnableOneClickAiReview ?? false;
             return RunExclusiveAsync(
                 WorkflowTaskKind.OneClickTranslation,
                 "One-click translation",
                 token => RunOneClickTranslationCoreAsync(
-                    targets, forceAnalysis, options, token),
+                    targets, forceAnalysis, reviewEnabled, options, token),
                 cancellationToken,
                 CreateSelectionInput(targets, forceAnalysis, options));
         }
@@ -476,6 +539,9 @@ namespace AutoTranslator_Core.Workflow
                         token.ThrowIfCancellationRequested();
                         return _manualTranslation.Save(candidateId, translatedText);
                     }, token);
+                    AutoTranslatorSettings.AddLog(
+                        AutoTranslatorMod.WfText("✓ 手动译文已保存。", "✓ Manual translation saved."),
+                        resultSaved: true);
                     if (!await RefreshEditedTranslationAsync(sourceDomain))
                         throw new InvalidOperationException("Translation was saved, but the runtime refresh failed.");
                 },
@@ -748,7 +814,8 @@ namespace AutoTranslator_Core.Workflow
                 }
                 finally
                 {
-                    WorkflowTaskCoordinator.Instance.NotifyWorkbenchDataChanged();
+                    if (WorkflowTaskCoordinator.RequiresWorkbenchRefreshOnCompletion(kind))
+                        WorkflowTaskCoordinator.Instance.NotifyWorkbenchDataChanged();
                 }
             }
             }).ConfigureAwait(false);
@@ -804,7 +871,8 @@ namespace AutoTranslator_Core.Workflow
                 }
                 finally
                 {
-                    WorkflowTaskCoordinator.Instance.NotifyWorkbenchDataChanged();
+                    if (WorkflowTaskCoordinator.RequiresWorkbenchRefreshOnCompletion(kind))
+                        WorkflowTaskCoordinator.Instance.NotifyWorkbenchDataChanged();
                 }
             }
             }).ConfigureAwait(false);
@@ -855,7 +923,7 @@ namespace AutoTranslator_Core.Workflow
                             System.IO.Path.Combine(_generatedPackRoot, "Languages", language));
                         if (!await AutoTranslatorScanner.RequestMemoryDropAsync())
                             throw new InvalidOperationException(
-                                "原生译文已更新到本地文件，但游戏内译文刷新失败，请重试热重载。");
+                                "原生译文已写入本地文件。游戏应用译文时出错，详情见日志。");
                     }
                 }
             }
@@ -864,11 +932,13 @@ namespace AutoTranslator_Core.Workflow
         private async Task RunOneClickTranslationCoreAsync(
             IList<ModMetaData> mods,
             bool forceAnalysis,
+            bool reviewEnabled,
             WorkflowExecutionOptions options,
             CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            _modelGateway.EnsureConfigured(TranslationTaskTier.Standard);
+            if (reviewEnabled)
+                _modelGateway.EnsureConfigured(TranslationTaskTier.Standard);
             _modelGateway.EnsureConfigured(TranslationTaskTier.Bulk);
             List<Exception> failures = new List<Exception>();
             List<string> modIdentities = WorkflowStepSelection.ResolveModIdentities(mods);
@@ -911,25 +981,27 @@ namespace AutoTranslator_Core.Workflow
                     Messages.Message(warning, RimWorld.MessageTypeDefOf.CautionInput, false));
             }
 
-            try
+            if (reviewEnabled)
             {
-                AiStepEstimate reviewResult = await Task.Run(
-                    () => _review.ExecuteAsync(
-                        modIdentities, options, false, cancellationToken),
-                    cancellationToken).ConfigureAwait(false);
-                PersistPerModResult(Guid.NewGuid(), WorkflowTaskKind.AiReview, reviewResult);
-            }
-            catch (OperationCanceledException) { throw; }
-            catch (WorkflowPartialFailureException ex)
-            {
-                PersistPerModResult(
-                    Guid.NewGuid(), WorkflowTaskKind.AiReview, ex.PartialResult);
-                failures.Add(new InvalidOperationException(
-                    "AI 复核步骤失败。", ex));
-            }
-            catch (Exception ex)
-            {
-                failures.Add(new InvalidOperationException("AI 复核步骤失败。", ex));
+                try
+                {
+                    AiStepEstimate reviewResult = await Task.Run(
+                        () => _review.ExecuteAsync(
+                            modIdentities, options, false, cancellationToken),
+                        cancellationToken).ConfigureAwait(false);
+                    PersistPerModResult(Guid.NewGuid(), WorkflowTaskKind.AiReview, reviewResult);
+                }
+                catch (OperationCanceledException) { throw; }
+                catch (WorkflowPartialFailureException ex)
+                {
+                    PersistPerModResult(
+                        Guid.NewGuid(), WorkflowTaskKind.AiReview, ex.PartialResult);
+                    failures.Add(new InvalidOperationException("AI 复核步骤失败。", ex));
+                }
+                catch (Exception ex)
+                {
+                    failures.Add(new InvalidOperationException("AI 复核步骤失败。", ex));
+                }
             }
 
             try
@@ -965,30 +1037,71 @@ namespace AutoTranslator_Core.Workflow
             CancellationToken cancellationToken)
         {
             string targetLanguage = WorkflowRuntimeSettings.GetTargetLanguageFolder();
-            if (!_repository.HasCompletedSynchronization(targetLanguage))
+            bool needsInitialSync = !_repository.HasCompletedSynchronization(targetLanguage);
+            TranslationSynchronizationResult recovery = null;
+            if (needsInitialSync || _repository.HasPendingFileOperations(targetLanguage))
             {
+                string detail = needsInitialSync
+                    ? "首次翻译前自动同步译文状态"
+                    : "恢复未完成的译文文件操作";
                 WorkflowTaskCoordinator.Instance.ReportStage(
-                    string.Empty,
-                    "首次翻译前自动同步译文状态",
-                    "⏳ AI 翻译：首次运行，正在自动同步译文状态",
-                    "workflow.ai-translation initial-sync start target_language=" + targetLanguage);
-                await Task.Run(
-                    () => _synchronizer.Synchronize(cancellationToken, targetLanguage),
-                    cancellationToken).ConfigureAwait(false);
-                cancellationToken.ThrowIfCancellationRequested();
-                if (!_repository.HasCompletedSynchronization(targetLanguage))
+                    string.Empty, detail, "⏳ AI 翻译：" + detail,
+                    "workflow.ai-translation prepare-files target_language=" + targetLanguage);
+                recovery = new TranslationSynchronizationResult();
+                try
+                {
+                    await Task.Run(() =>
+                    {
+                        try
+                        {
+                            if (!needsInitialSync)
+                                _synchronizer.RecoverPendingOperations(targetLanguage, recovery, cancellationToken);
+                            if (needsInitialSync || recovery.HasPendingFileConflicts)
+                                _synchronizer.Synchronize(cancellationToken, targetLanguage, result: recovery);
+                            cancellationToken.ThrowIfCancellationRequested();
+                        }
+                        finally
+                        {
+                            foreach (string path in recovery.RecoveredXmlPaths)
+                                AutoTranslatorScanner.NotifyTranslationFileChanged(path);
+                        }
+                    }, cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    if (recovery.RecoveryRefreshScope != RuntimeTranslationRefreshScope.None)
+                        AiTranslationService.QueueRuntimeRefreshAfterCancellation(recovery.RecoveryRefreshScope);
+                    throw;
+                }
+                await ReportPendingFileRecoveryAsync(recovery).ConfigureAwait(false);
+                if (needsInitialSync && recovery.CompletedGeneration == 0)
                     throw new InvalidOperationException(
                         "首次译文状态同步未能完成，AI 翻译尚未开始；请查看同步错误日志。");
-                WorkflowTaskCoordinator.Instance.ReportStage(
-                    string.Empty,
-                    "首次译文状态同步完成，继续 AI 翻译",
-                    "✓ AI 翻译：首次译文状态同步完成",
-                    "workflow.ai-translation initial-sync complete target_language=" + targetLanguage);
             }
             return await Task.Run(
                 () => _translation.ExecuteAsync(
-                    modIdentities, false, options, cancellationToken),
+                    modIdentities, false, options, cancellationToken,
+                    recoveredTranslationIds: recovery?.RecoveredTranslationIds),
                 cancellationToken).ConfigureAwait(false);
+        }
+
+        private static async Task ReportPendingFileRecoveryAsync(TranslationSynchronizationResult result)
+        {
+            if (result.RecoveredPendingOperations > 0)
+                AutoTranslatorSettings.AddLog(
+                    "已处理 " + result.RecoveredPendingOperations + " 条未完成的译文文件操作。");
+            if (result.FailedPendingOperations > 0)
+            {
+                AutoTranslatorSettings.AddWarningLog(
+                    "仍有 " + result.FailedPendingOperations + " 条译文文件操作未能恢复，本次跳过这些条目。");
+                foreach (string diagnostic in result.Diagnostics.Take(5))
+                    AutoTranslatorSettings.AddDebugLog("workflow.ai-translation pending-file-recovery: " + diagnostic);
+            }
+            if (result.RecoveryRefreshScope != RuntimeTranslationRefreshScope.None &&
+                !await AiTranslationService.RequestRuntimeRefreshWithReportingAsync(
+                    new AiWorkflowStageReporter("ai_translation", "恢复译文", false),
+                    result.RecoveryRefreshScope).ConfigureAwait(false))
+                AutoTranslatorSettings.AddWarningLog("已恢复译文文件，游戏内译文刷新失败。");
         }
 
         private void PersistPerModResult<T>(Guid runId, WorkflowTaskKind kind, T result)

@@ -36,7 +36,7 @@
   <ATC_UIManager_IgnoreEntryTip>Seule cette entrée est concernée. L’ignorer supprime sa traduction enregistrée. Cliquez de nouveau pour annuler.</ATC_UIManager_IgnoreEntryTip>
   <ATC_UIManager_BlockMod>Désactiver la traduction d’interface de ce mod</ATC_UIManager_BlockMod>
   <ATC_UIManager_ModBlocked>Traduction d’interface désactivée pour ce mod</ATC_UIManager_ModBlocked>
-  <ATC_UIManager_BlockModTip>Ignore les boutons, menus et infobulles de ce mod. La réactivation rétablit les traductions enregistrées et traduit les textes recensés restants.</ATC_UIManager_BlockModTip>
+  <ATC_UIManager_BlockModTip>Ignore les boutons, menus et infobulles de ce mod. Avec l’interception d’interface activée, réactiver ce réglage rétablit les traductions enregistrées. Les textes recensés restants ne sont traduits que si la traduction automatique est également activée.</ATC_UIManager_BlockModTip>
   <ATC_UIManager_Save>Enregistrer</ATC_UIManager_Save>
   <ATC_UIManager_Reset>Supprimer la traduction</ATC_UIManager_Reset>
   <ATC_UIManager_Saved>Traduction enregistrée et actualisée.</ATC_UIManager_Saved>

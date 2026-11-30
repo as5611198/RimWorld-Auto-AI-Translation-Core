@@ -18,13 +18,15 @@ namespace AutoTranslator_Core.Workflow.Persistence
         private const string SelectedWorkflowPackagesTable = "SelectedWorkflowPackages";
         private const string SelectedWorkflowCandidatesTable = "SelectedWorkflowCandidates";
         private const string SelectedProtectedCheckTable = "SelectedProtectedCheck";
-        private const string CurrentExternalTranslationsTable = "CurrentExternalTranslations";
-        private const string CurrentLoadedNativeSourcesTable = "CurrentLoadedNativeSources";
         private const string ChangedTranslationFilesTable = "ChangedTranslationFiles";
         private const string ModIdentityColumn = "mod_identity";
         private const string PackageIdColumn = "package_id";
         private const string CandidateIdColumn = "candidate_id";
         private const string RelativePathColumn = "relative_path";
+        private const string PreserveTargetLanguageSourceSql =
+            "WHEN Candidates.source_domain=0 AND Candidates.xml_analyzer_version=@xml_version " +
+            "AND Candidates.xml_reason_code='" + WorkflowIdentity.SourceAlreadyTargetLanguageReason + "' " +
+            "AND (Candidates.classification_flags & 3)=3 THEN 3";
         // Candidates retain the most recently written local analysis for each domain.
         // Historical success in another language does not describe those current rows.
         private const string CurrentAnalysisRunSql = @"runs.target_language=@analysis_language
@@ -32,6 +34,8 @@ namespace AutoTranslator_Core.Workflow.Persistence
                 WHERE latest.mod_identity=runs.mod_identity
                   AND latest.source_domain=runs.source_domain AND latest.state=1)";
         private readonly WorkflowDatabaseConnectionFactory _connections;
+        private readonly HashSet<string> _languagesWithoutPendingFileOperations =
+            new HashSet<string>(StringComparer.Ordinal);
 
         public WorkflowRepository(WorkflowDatabaseConnectionFactory connections)
         {
@@ -267,10 +271,13 @@ namespace AutoTranslator_Core.Workflow.Persistence
             string modVersionFingerprint,
             IList<ModFileRecord> files)
         {
+            files = files ?? Array.Empty<ModFileRecord>();
             using (DbConnection connection = _connections.OpenConnection())
-            using (DbTransaction transaction = connection.BeginTransaction())
             {
+                if (ModFilesMatch(connection, modIdentity, modVersionFingerprint, files)) return;
+                using (DbTransaction transaction = connection.BeginTransaction())
                 using (DbCommand delete = connection.CreateCommand())
+                using (DbCommand insert = connection.CreateCommand())
                 {
                     delete.Transaction = transaction;
                     delete.CommandText = @"DELETE FROM ModFiles
@@ -278,60 +285,96 @@ namespace AutoTranslator_Core.Workflow.Persistence
                     Add(delete, "@mod", modIdentity);
                     Add(delete, "@version", modVersionFingerprint);
                     delete.ExecuteNonQuery();
-                }
-                foreach (ModFileRecord file in files ?? Array.Empty<ModFileRecord>())
-                {
-                    using (DbCommand insert = connection.CreateCommand())
+
+                    insert.Transaction = transaction;
+                    insert.CommandText = @"INSERT INTO ModFiles
+                        (mod_identity, mod_version_fingerprint, relative_path, file_hash,
+                         file_length, line_count, estimated_tokens, snapshot_id,
+                         file_type, last_write_utc, is_present)
+                        VALUES (@mod, @version, @path, @hash, @length, @lines, @tokens,
+                                @snapshot, @type, @last_write, @present);";
+                    Add(insert, "@mod", modIdentity);
+                    Add(insert, "@version", modVersionFingerprint);
+                    foreach (ModFileRecord file in files)
                     {
-                        insert.Transaction = transaction;
-                        insert.CommandText = @"INSERT INTO ModFiles
-                            (mod_identity, mod_version_fingerprint, relative_path, file_hash,
-                             file_length, line_count, estimated_tokens, snapshot_id,
-                             file_type, last_write_utc, is_present)
-                            VALUES (@mod, @version, @path, @hash, @length, @lines, @tokens,
-                                    @snapshot, @type, @last_write, @present);";
-                        Add(insert, "@mod", modIdentity);
-                        Add(insert, "@version", modVersionFingerprint);
-                        Add(insert, "@path", file.RelativePath);
-                        Add(insert, "@hash", file.FileHash);
-                        Add(insert, "@length", file.FileLength);
-                        Add(insert, "@lines", file.LineCount);
-                        Add(insert, "@tokens", file.EstimatedTokens);
-                        Add(insert, "@snapshot", file.SnapshotId);
-                        Add(insert, "@type", file.FileType);
-                        Add(insert, "@last_write", ToDbTime(file.LastWriteUtc));
-                        Add(insert, "@present", file.IsPresent ? 1 : 0);
+                        SetParameter(insert, "@path", file.RelativePath);
+                        SetParameter(insert, "@hash", file.FileHash);
+                        SetParameter(insert, "@length", file.FileLength);
+                        SetParameter(insert, "@lines", file.LineCount);
+                        SetParameter(insert, "@tokens", file.EstimatedTokens);
+                        SetParameter(insert, "@snapshot", file.SnapshotId);
+                        SetParameter(insert, "@type", file.FileType);
+                        SetParameter(insert, "@last_write", ToDbTime(file.LastWriteUtc));
+                        SetParameter(insert, "@present", file.IsPresent ? 1 : 0);
                         insert.ExecuteNonQuery();
                     }
+                    transaction.Commit();
                 }
-                transaction.Commit();
             }
         }
 
-        public bool HasSuccessfulAnalysis(
-            string modIdentity,
-            string modVersionFingerprint,
-            CandidateSourceDomain domain,
-            string analysisFingerprint)
+        private static bool ModFilesMatch(DbConnection connection, string modIdentity,
+            string modVersionFingerprint, IList<ModFileRecord> files)
         {
+            var byPath = files.ToDictionary(file => file.RelativePath, StringComparer.Ordinal);
+            using (DbCommand command = connection.CreateCommand())
+            {
+                command.CommandText = @"SELECT relative_path, file_hash, file_length, line_count,
+                    estimated_tokens, snapshot_id, file_type, last_write_utc, is_present FROM ModFiles
+                    WHERE mod_identity=@mod AND mod_version_fingerprint=@version;";
+                Add(command, "@mod", modIdentity);
+                Add(command, "@version", modVersionFingerprint);
+                using (DbDataReader reader = command.ExecuteReader())
+                {
+                    while (reader.Read())
+                    {
+                        string path = reader.GetString(0);
+                        if (!byPath.TryGetValue(path, out ModFileRecord file) ||
+                            file.FileHash != reader.GetString(1) ||
+                            file.FileLength != Convert.ToInt64(reader.GetValue(2)) ||
+                            file.LineCount != Convert.ToInt32(reader.GetValue(3)) ||
+                            file.EstimatedTokens != Convert.ToInt64(reader.GetValue(4)) ||
+                            file.SnapshotId != reader.GetString(5) ||
+                            file.FileType != reader.GetString(6) ||
+                            ToDbTime(file.LastWriteUtc) != reader.GetString(7) ||
+                            (file.IsPresent ? 1 : 0) != Convert.ToInt32(reader.GetValue(8)))
+                            return false;
+                        byPath.Remove(path);
+                    }
+                }
+            }
+            return byPath.Count == 0;
+        }
+
+        internal Dictionary<string, AnalysisRunCacheEntry> GetAnalysisRunCache(
+            ICollection<string> modIdentities, CandidateSourceDomain domain)
+        {
+            var entries = new Dictionary<string, AnalysisRunCacheEntry>(StringComparer.Ordinal);
             using (DbConnection connection = _connections.OpenConnection())
             using (DbCommand command = connection.CreateCommand())
             {
-                command.CommandText = @"SELECT 1 FROM (
-                    SELECT * FROM AnalysisRuns WHERE mod_identity=@mod AND source_domain=@domain
-                      AND state=@completed ORDER BY rowid DESC LIMIT 1)
-                    WHERE mod_identity=@mod AND mod_version_fingerprint=@mod_version
-                      AND source_domain=@domain AND analysis_fingerprint=@fingerprint AND state=@completed
-                      AND target_language=@analysis_language
-                    LIMIT 1;";
-                Add(command, "@analysis_language", WorkflowRuntimeSettings.GetTargetLanguageFolder());
-                Add(command, "@mod", modIdentity);
-                Add(command, "@mod_version", modVersionFingerprint ?? string.Empty);
+                CreateAndFillTemporarySelection(connection, SelectedWorkflowModsTable, ModIdentityColumn, modIdentities);
+                command.CommandText = @"SELECT selected.mod_identity, runs.mod_version_fingerprint,
+                           runs.analysis_fingerprint, runs.target_language
+                    FROM SelectedWorkflowMods selected JOIN AnalysisRuns runs ON runs.rowid=(
+                        SELECT latest.rowid FROM AnalysisRuns latest
+                        WHERE latest.mod_identity=selected.mod_identity AND latest.source_domain=@domain
+                          AND latest.state=@completed ORDER BY latest.rowid DESC LIMIT 1)
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM AnalysisRuns failed
+                        WHERE failed.mod_identity=runs.mod_identity AND failed.source_domain=runs.source_domain
+                          AND failed.target_language=runs.target_language AND failed.state=@failed
+                          AND failed.mod_version_fingerprint=runs.mod_version_fingerprint
+                          AND failed.analyzer_version=runs.analyzer_version AND failed.rowid>runs.rowid);";
                 Add(command, "@domain", (int)domain);
-                Add(command, "@fingerprint", analysisFingerprint);
                 Add(command, "@completed", (int)WorkflowRunState.Completed);
-                return command.ExecuteScalar() != null;
+                Add(command, "@failed", (int)WorkflowRunState.Failed);
+                using (DbDataReader reader = command.ExecuteReader())
+                    while (reader.Read())
+                        entries.Add(reader.GetString(0), new AnalysisRunCacheEntry(
+                            reader.GetString(1), reader.GetString(2), reader.GetString(3)));
             }
+            return entries;
         }
 
         public bool HasCompletedAnalysis(string modIdentity, CandidateSourceDomain domain)
@@ -378,7 +421,7 @@ namespace AutoTranslator_Core.Workflow.Persistence
         }
 
         public Dictionary<string, HashSet<CandidateSourceDomain>> GetCompletedAnalysisDomains(
-            ICollection<string> modIdentities)
+            ICollection<string> modIdentities, string targetLanguage, bool includeDll)
         {
             Dictionary<string, HashSet<CandidateSourceDomain>> result =
                 new Dictionary<string, HashSet<CandidateSourceDomain>>(StringComparer.Ordinal);
@@ -396,8 +439,10 @@ namespace AutoTranslator_Core.Workflow.Persistence
                     WHERE runs.mod_version_fingerprint=Mods.version_fingerprint
                       AND runs.analyzer_version=CASE WHEN runs.source_domain=0
                           THEN @xml_version ELSE @dll_version END
+                      AND (@include_dll=1 OR runs.source_domain=0)
                       AND runs.state=@state AND " + CurrentAnalysisRunSql + ";";
-                Add(command, "@analysis_language", WorkflowRuntimeSettings.GetTargetLanguageFolder());
+                Add(command, "@analysis_language", targetLanguage);
+                Add(command, "@include_dll", includeDll ? 1 : 0);
                 Add(command, "@xml_version", WorkflowIdentity.XmlAnalyzerVersion);
                 Add(command, "@dll_version", WorkflowIdentity.DllAnalyzerVersion);
                 Add(command, "@state", (int)WorkflowRunState.Completed);
@@ -419,7 +464,7 @@ namespace AutoTranslator_Core.Workflow.Persistence
         }
 
         public Dictionary<string, Dictionary<CandidateSourceDomain, AnalysisRunStatusSummary>>
-            GetLatestAnalysisRunStatuses(ICollection<string> modIdentities)
+            GetLatestAnalysisRunStatuses(ICollection<string> modIdentities, string targetLanguage, bool includeDll)
         {
             Dictionary<string, Dictionary<CandidateSourceDomain, AnalysisRunStatusSummary>> result =
                 new Dictionary<string, Dictionary<CandidateSourceDomain, AnalysisRunStatusSummary>>(
@@ -440,8 +485,10 @@ namespace AutoTranslator_Core.Workflow.Persistence
                     INNER JOIN Mods ON Mods.mod_identity=runs.mod_identity
                     INNER JOIN SelectedWorkflowAnalysisMods selected
                         ON selected.mod_identity=runs.mod_identity
+                    WHERE @include_dll=1 OR runs.source_domain=0
                     ORDER BY runs.mod_identity, runs.source_domain,
                         runs.started_utc DESC, runs.rowid DESC;";
+                Add(command, "@include_dll", includeDll ? 1 : 0);
                 using (DbDataReader reader = command.ExecuteReader())
                 {
                     while (reader.Read())
@@ -480,7 +527,7 @@ namespace AutoTranslator_Core.Workflow.Persistence
                 AnalysisRunStatusSummary latestSuccess = rows.FirstOrDefault(
                     row => row.State == WorkflowRunState.Completed);
                 AnalysisRunStatusSummary current = rows.FirstOrDefault(row =>
-                    string.Equals(row.TargetLanguage, WorkflowRuntimeSettings.GetTargetLanguageFolder(), StringComparison.Ordinal) &&
+                    string.Equals(row.TargetLanguage, targetLanguage, StringComparison.Ordinal) &&
                     (row.State != WorkflowRunState.Completed || ReferenceEquals(row, latestSuccess)) &&
                     string.Equals(row.AnalyzerVersion, row.CurrentAnalyzerVersion, StringComparison.Ordinal) &&
                     string.Equals(row.ModVersionFingerprint, row.CurrentModVersionFingerprint, StringComparison.Ordinal));
@@ -632,7 +679,8 @@ namespace AutoTranslator_Core.Workflow.Persistence
             }
         }
 
-        public void SaveAnalysisFailure(
+        private static void SaveAnalysisFailure(
+            DbConnection connection,
             Guid runId,
             string modIdentity,
             string modVersionFingerprint,
@@ -640,9 +688,9 @@ namespace AutoTranslator_Core.Workflow.Persistence
             string analyzerVersion,
             string analysisFingerprint,
             bool forced,
-            Exception error)
+            Exception error,
+            string targetLanguage)
         {
-            using (DbConnection connection = _connections.OpenConnection())
             using (DbCommand command = connection.CreateCommand())
             {
                 string now = ToDbTime(DateTime.UtcNow);
@@ -652,7 +700,7 @@ namespace AutoTranslator_Core.Workflow.Persistence
                      state, candidate_count, started_utc, completed_utc, error_text, target_language)
                     VALUES (@run, @mod, @mod_version, @domain, @version, @fingerprint, '', '', @forced,
                             @state, 0, @started, @completed, @error, @analysis_language);";
-                Add(command, "@analysis_language", WorkflowRuntimeSettings.GetTargetLanguageFolder());
+                Add(command, "@analysis_language", targetLanguage);
                 Add(command, "@run", runId.ToString("N"));
                 Add(command, "@mod", modIdentity);
                 Add(command, "@mod_version", modVersionFingerprint ?? string.Empty);
@@ -668,7 +716,9 @@ namespace AutoTranslator_Core.Workflow.Persistence
             }
         }
 
-        public void SaveAnalysisResult(
+        private static void SaveAnalysisResult(
+            DbConnection connection,
+            DbTransaction transaction,
             Guid runId,
             string modIdentity,
             string modVersionFingerprint,
@@ -676,69 +726,38 @@ namespace AutoTranslator_Core.Workflow.Persistence
             string analyzerVersion,
             string analysisFingerprint,
             bool forced,
-            IList<CandidateRecord> candidates,
-            IList<string> diagnostics)
+            int candidateCount,
+            string targetLanguage,
+            string resultFingerprint,
+            string diagnosticsJson)
         {
-            AutoTranslatorSettings.AddDebugLog(
-                "workflow.analysis persist run=" + runId.ToString("N") + " mod=" + modIdentity +
-                " domain=" + domain + " forced=" + forced + " candidates=" + (candidates?.Count ?? 0));
-            candidates = candidates ?? Array.Empty<CandidateRecord>();
-            ClassificationLayer layer = domain == CandidateSourceDomain.Xml
-                ? ClassificationLayer.Xml
-                : ClassificationLayer.Dll;
-            int layerMask = 3 << ((int)layer * 2);
-
-            using (DbConnection connection = _connections.OpenConnection())
-            using (DbTransaction transaction = connection.BeginTransaction())
+            using (DbCommand run = connection.CreateCommand())
             {
-                using (DbCommand markAbsent = connection.CreateCommand())
-                {
-                    markAbsent.Transaction = transaction;
-                    markAbsent.CommandText = @"UPDATE Candidates SET is_present=0, updated_utc=@updated
-                        WHERE mod_identity=@mod AND source_domain=@domain AND is_present=1;";
-                    Add(markAbsent, "@updated", ToDbTime(DateTime.UtcNow));
-                    Add(markAbsent, "@mod", modIdentity);
-                    Add(markAbsent, "@domain", (int)domain);
-                    markAbsent.ExecuteNonQuery();
-                }
-                for (int i = 0; i < candidates.Count; i++)
-                {
-                    CandidateRecord candidate = candidates[i];
-                    UpsertCandidate(connection, transaction, candidate, layer, layerMask);
-                }
-
-                using (DbCommand run = connection.CreateCommand())
-                {
-                    run.Transaction = transaction;
-                    run.CommandText = @"INSERT OR REPLACE INTO AnalysisRuns
-                        (run_id, mod_identity, mod_version_fingerprint, source_domain,
-                         analyzer_version, analysis_fingerprint, result_fingerprint, diagnostics_json,
-                         forced, state,
-                         candidate_count, started_utc, completed_utc, error_text, target_language)
-                        VALUES (@run, @mod, @mod_version, @domain, @version, @fingerprint,
-                                @result_fingerprint, @diagnostics, @forced, @state,
-                                @count, @started, @completed, '', @analysis_language);";
-                    Add(run, "@analysis_language", WorkflowRuntimeSettings.GetTargetLanguageFolder());
-                    string now = ToDbTime(DateTime.UtcNow);
-                    Add(run, "@run", runId.ToString("N"));
-                    Add(run, "@mod", modIdentity);
-                    Add(run, "@mod_version", modVersionFingerprint ?? string.Empty);
-                    Add(run, "@domain", (int)domain);
-                    Add(run, "@version", analyzerVersion);
-                    Add(run, "@fingerprint", analysisFingerprint);
-                    Add(run, "@result_fingerprint",
-                        WorkflowIdentity.CreateAnalysisResultFingerprint(candidates));
-                    Add(run, "@diagnostics", JsonConvert.SerializeObject(
-                        (diagnostics ?? Array.Empty<string>()).Select(value =>
-                            LimitText(value, 1000)).ToList()));
-                    Add(run, "@forced", forced ? 1 : 0);
-                    Add(run, "@state", (int)WorkflowRunState.Completed);
-                    Add(run, "@count", candidates.Count);
-                    Add(run, "@started", now);
-                    Add(run, "@completed", now);
-                    run.ExecuteNonQuery();
-                }
-                transaction.Commit();
+                run.Transaction = transaction;
+                run.CommandText = @"INSERT OR REPLACE INTO AnalysisRuns
+                    (run_id, mod_identity, mod_version_fingerprint, source_domain,
+                     analyzer_version, analysis_fingerprint, result_fingerprint, diagnostics_json,
+                     forced, state,
+                     candidate_count, started_utc, completed_utc, error_text, target_language)
+                    VALUES (@run, @mod, @mod_version, @domain, @version, @fingerprint,
+                            @result_fingerprint, @diagnostics, @forced, @state,
+                            @count, @started, @completed, '', @analysis_language);";
+                Add(run, "@analysis_language", targetLanguage);
+                string now = ToDbTime(DateTime.UtcNow);
+                Add(run, "@run", runId.ToString("N"));
+                Add(run, "@mod", modIdentity);
+                Add(run, "@mod_version", modVersionFingerprint ?? string.Empty);
+                Add(run, "@domain", (int)domain);
+                Add(run, "@version", analyzerVersion);
+                Add(run, "@fingerprint", analysisFingerprint);
+                Add(run, "@result_fingerprint", resultFingerprint);
+                Add(run, "@diagnostics", diagnosticsJson);
+                Add(run, "@forced", forced ? 1 : 0);
+                Add(run, "@state", (int)WorkflowRunState.Completed);
+                Add(run, "@count", candidateCount);
+                Add(run, "@started", now);
+                Add(run, "@completed", now);
+                run.ExecuteNonQuery();
             }
         }
 
@@ -929,14 +948,18 @@ namespace AutoTranslator_Core.Workflow.Persistence
             int translationFilter,
             int offset,
             int limit,
-            bool requireManualClassification = false)
+            bool requireManualClassification = false,
+            ICollection<string> allModIdentities = null)
         {
             CandidatePage page = new CandidatePage();
+            bool searchAllMods = allModIdentities != null;
+            if (searchAllMods && allModIdentities.Count == 0) return page;
             offset = Math.Max(0, offset);
             limit = Math.Max(1, Math.Min(1000, limit));
-            string effective = @"CASE
+            string effective = $@"CASE
                 WHEN ((Candidates.classification_flags >> 6) & 3) <> 0
                     THEN ((Candidates.classification_flags >> 6) & 3)
+                {PreserveTargetLanguageSourceSql}
                 WHEN ((Candidates.classification_flags >> 4) & 3) <> 0
                     THEN ((Candidates.classification_flags >> 4) & 3)
                 WHEN Candidates.source_domain=1 AND Candidates.dll_analyzer_version=@dll_version
@@ -944,11 +967,14 @@ namespace AutoTranslator_Core.Workflow.Persistence
                 WHEN Candidates.source_domain=0 AND Candidates.xml_analyzer_version=@xml_version
                     THEN (Candidates.classification_flags & 3)
                 ELSE 0 END";
+            string modScope = searchAllMods
+                ? "Candidates.mod_identity IN (SELECT mod_identity FROM " + SelectedWorkflowModsTable + ")"
+                : "Candidates.mod_identity=@mod";
             string where = @" FROM Candidates
                 INNER JOIN Mods ON Mods.mod_identity=Candidates.mod_identity
                 LEFT JOIN TranslationResults ON TranslationResults.candidate_id=Candidates.candidate_id
                     AND TranslationResults.target_language=@target_language
-                WHERE Candidates.is_present=1 AND Candidates.mod_identity=@mod AND " +
+                WHERE Candidates.is_present=1 AND " + modScope + " AND " +
                 GetCurrentAnalyzerCandidateSql();
             if (!string.IsNullOrWhiteSpace(search))
                 where += @" AND (Candidates.logical_locator LIKE @search OR Candidates.source_text LIKE @search
@@ -970,12 +996,17 @@ namespace AutoTranslator_Core.Workflow.Persistence
 
             using (DbConnection connection = _connections.OpenConnection())
             {
+                if (searchAllMods)
+                    CreateAndFillTemporarySelection(
+                        connection, SelectedWorkflowModsTable, ModIdentityColumn, allModIdentities);
+                string queryModIdentity = searchAllMods ? null : modIdentity ?? string.Empty;
                 using (DbCommand count = connection.CreateCommand())
                 {
                     count.CommandText = "SELECT COUNT(*)" + where;
-                    AddEditorPageParameters(count, modIdentity, targetLanguage, search, classification);
+                    AddEditorPageParameters(count, queryModIdentity, targetLanguage, search, classification);
                     page.TotalCount = Convert.ToInt32(count.ExecuteScalar());
                 }
+                if (offset >= page.TotalCount) return page;
                 using (DbCommand command = connection.CreateCommand())
                 {
                     command.CommandText = "SELECT Candidates.*, Mods.package_id AS package_id, " +
@@ -994,10 +1025,11 @@ namespace AutoTranslator_Core.Workflow.Persistence
                         "COALESCE(TranslationResults.last_sync_status,'') AS last_sync_status, " +
                         "COALESCE(TranslationResults.last_sync_error,'') AS last_sync_error, " +
                         "COALESCE(TranslationResults.last_synced_utc,'') AS last_synced_utc" + where +
-                        @" ORDER BY Candidates.source_domain, Candidates.source_file_relative_path,
+                        " ORDER BY " + (searchAllMods ? "Candidates.mod_identity, " : string.Empty) +
+                        @"Candidates.source_domain, Candidates.source_file_relative_path,
                             Candidates.source_line_number, Candidates.logical_locator, Candidates.candidate_id
                             LIMIT @limit OFFSET @offset;";
-                    AddEditorPageParameters(command, modIdentity, targetLanguage, search, classification);
+                    AddEditorPageParameters(command, queryModIdentity, targetLanguage, search, classification);
                     Add(command, "@limit", limit);
                     Add(command, "@offset", offset);
                     using (DbDataReader reader = command.ExecuteReader())
@@ -1011,7 +1043,7 @@ namespace AutoTranslator_Core.Workflow.Persistence
             DbCommand command, string modIdentity, string targetLanguage, string search,
             CandidateClassification? classification)
         {
-            Add(command, "@mod", modIdentity ?? string.Empty);
+            if (modIdentity != null) Add(command, "@mod", modIdentity);
             Add(command, "@target_language", targetLanguage ?? string.Empty);
             Add(command, "@search", "%" + (search ?? string.Empty).Trim() + "%");
             Add(command, "@classification", classification.HasValue ? (int)classification.Value : 0);
@@ -1108,7 +1140,8 @@ namespace AutoTranslator_Core.Workflow.Persistence
                 .Where(value => !string.IsNullOrWhiteSpace(value))
                 .Distinct(StringComparer.Ordinal).ToList();
             if (restrictCandidates && selectedCandidateIds.Count == 0) return page;
-            pageSize = Math.Max(1, Math.Min(1000, pageSize));
+            const int maxPageSize = AutoTranslatorSettings.MaxAiRequestConcurrency * AiPromptBatchPlanner.MaxBatchItems;
+            pageSize = Math.Max(1, Math.Min(maxPageSize, pageSize));
             using (DbConnection connection = _connections.OpenConnection())
             using (DbCommand command = connection.CreateCommand())
             {
@@ -1192,8 +1225,9 @@ namespace AutoTranslator_Core.Workflow.Persistence
 
         private static string GetEffectiveClassificationSql()
         {
-            return @"CASE
+            return $@"CASE
                     WHEN ((Candidates.classification_flags >> 6) & 3)<>0 THEN ((Candidates.classification_flags >> 6) & 3)
+                    {PreserveTargetLanguageSourceSql}
                     WHEN Candidates.source_domain=0 AND Candidates.xml_analyzer_version=@xml_version
                          AND Candidates.xml_reason_code='official_declared_localization_key'
                          AND (Candidates.classification_flags & 3)=2 THEN 2
@@ -1267,7 +1301,8 @@ namespace AutoTranslator_Core.Workflow.Persistence
 
         public List<WorkbenchModAggregate> GetWorkbenchModAggregates(
             ICollection<string> modIdentities,
-            string targetLanguage)
+            string targetLanguage,
+            bool includeDll)
         {
             List<WorkbenchModAggregate> result = new List<WorkbenchModAggregate>();
             if (modIdentities == null || modIdentities.Count == 0) return result;
@@ -1276,9 +1311,14 @@ namespace AutoTranslator_Core.Workflow.Persistence
             {
                 CreateAndFillTemporarySelection(
                     connection, SelectedWorkflowModsTable, ModIdentityColumn, modIdentities);
-                command.CommandText = @"WITH CurrentCandidates AS (
+                // Walk the selected Mods and their source domains before joining the larger
+                // candidate table so its (mod_identity, is_present, source_domain) index can be used.
+                command.CommandText = $@"WITH SourceDomains(source_domain) AS (
+                        SELECT 0 UNION ALL SELECT 1 WHERE @include_dll=1
+                    ), CurrentCandidates AS (
                         SELECT Candidates.mod_identity,
                                Candidates.source_domain,
+                               Candidates.candidate_id,
                                Candidates.source_text_hash,
                                CASE
                                    WHEN Candidates.source_domain=0
@@ -1292,6 +1332,7 @@ namespace AutoTranslator_Core.Workflow.Persistence
                                CASE
                                    WHEN ((Candidates.classification_flags >> 6) & 3) <> 0
                                        THEN ((Candidates.classification_flags >> 6) & 3)
+                                   {PreserveTargetLanguageSourceSql}
                                     WHEN ((Candidates.classification_flags >> 4) & 3) <> 0
                                        THEN ((Candidates.classification_flags >> 4) & 3)
                                    WHEN ((Candidates.classification_flags >> 2) & 3) <> 0
@@ -1301,65 +1342,83 @@ namespace AutoTranslator_Core.Workflow.Persistence
                                         AND Candidates.xml_analyzer_version=@xml_version
                                        THEN (Candidates.classification_flags & 3)
                                    ELSE 1
-                               END AS effective_classification,
+                               END AS effective_classification
+                        FROM SelectedWorkflowMods selected
+                        CROSS JOIN SourceDomains domains
+                        CROSS JOIN AnalysisRuns current_run ON current_run.rowid=(
+                            SELECT runs.rowid FROM AnalysisRuns runs
+                            WHERE runs.mod_identity=selected.mod_identity
+                              AND runs.source_domain=domains.source_domain
+                              AND runs.state=@completed
+                            ORDER BY runs.rowid DESC LIMIT 1)
+                            AND current_run.target_language=@target_language
+                        CROSS JOIN Mods ON Mods.mod_identity=current_run.mod_identity
+                        CROSS JOIN Candidates ON Candidates.mod_identity=Mods.mod_identity
+                            AND Candidates.source_domain=domains.source_domain
+                            AND Candidates.is_present=1
+                            AND Candidates.mod_version_fingerprint=Mods.version_fingerprint
+                            AND current_run.analysis_fingerprint=CASE WHEN Candidates.source_domain=0
+                                THEN Candidates.xml_analysis_fingerprint ELSE Candidates.dll_analysis_fingerprint END
+                        WHERE ((Candidates.source_domain=0 AND Candidates.xml_analyzer_version=@xml_version)
+                            OR (Candidates.source_domain=1 AND Candidates.dll_analyzer_version=@dll_version))
+                    ), CandidatesWithTranslationState AS (
+                        SELECT scoped.*,
                                COALESCE(TranslationResults.translation_state, 0) AS translation_state,
                                COALESCE(TranslationResults.translation_origin, 0) AS translation_origin,
-                               COALESCE(TranslationResults.translation_text, '') AS translation_text,
+                               COALESCE(TranslationResults.translation_text, '')<>'' AS has_translation,
                                COALESCE(TranslationResults.source_text_hash_at_translation, '')
                                    AS translated_source_hash
-                        FROM Candidates
-                        INNER JOIN SelectedWorkflowMods selected
-                            ON selected.mod_identity=Candidates.mod_identity
-                        INNER JOIN Mods
-                            ON Mods.mod_identity=Candidates.mod_identity
+                        FROM CurrentCandidates scoped
                         LEFT JOIN TranslationResults
-                            ON TranslationResults.candidate_id=Candidates.candidate_id
-                           AND TranslationResults.target_language=@target
-                        WHERE Candidates.is_present=1
-                          AND " + GetCurrentAnalyzerCandidateSql() + @"
+                            ON TranslationResults.candidate_id=CASE
+                                WHEN scoped.effective_classification=@needs_translation THEN scoped.candidate_id
+                               END
+                           AND TranslationResults.target_language=@target_language
                     )
                     SELECT mod_identity, source_domain,
                            COUNT(*) AS candidate_count,
                            SUM(CASE WHEN local_classification=2 THEN 1 ELSE 0 END) AS local_needs,
                            SUM(CASE WHEN local_classification=1 THEN 1 ELSE 0 END) AS local_undetermined,
                            SUM(CASE WHEN local_classification=3 THEN 1 ELSE 0 END) AS local_no_need,
-                           SUM(CASE WHEN effective_classification=2 THEN 1 ELSE 0 END) AS effective_needs,
+                           SUM(CASE WHEN effective_classification=@needs_translation THEN 1 ELSE 0 END) AS effective_needs,
                            SUM(CASE WHEN effective_classification=1 THEN 1 ELSE 0 END) AS effective_undetermined,
                            SUM(CASE WHEN effective_classification=3 THEN 1 ELSE 0 END) AS effective_no_need,
-                           SUM(CASE WHEN effective_classification=2
+                           SUM(CASE WHEN effective_classification=@needs_translation
                                          AND translation_state=1
                                          AND NOT (source_text_hash<>''
                                                   AND source_text_hash=translated_source_hash
                                                   AND translation_origin>1
-                                                  AND translation_text<>'')
+                                                  AND has_translation)
                                     THEN 1 ELSE 0 END) AS translating,
-                           SUM(CASE WHEN effective_classification=2
+                           SUM(CASE WHEN effective_classification=@needs_translation
                                          AND source_text_hash<>''
                                          AND source_text_hash=translated_source_hash
-                                         AND translation_text<>''
+                                         AND has_translation
                                          AND (translation_state=2 OR
                                               translation_origin>1)
                                     THEN 1 ELSE 0 END) AS translated,
-                           SUM(CASE WHEN effective_classification=2
+                           SUM(CASE WHEN effective_classification=@needs_translation
                                          AND translation_state=3
                                          AND NOT (source_text_hash<>''
                                                   AND source_text_hash=translated_source_hash
                                                   AND translation_origin>1
-                                                  AND translation_text<>'')
+                                                  AND has_translation)
                                     THEN 1 ELSE 0 END) AS failed,
-                           SUM(CASE WHEN effective_classification=2
+                           SUM(CASE WHEN effective_classification=@needs_translation
                                          AND translation_state<>1
                                          AND NOT (source_text_hash<>''
                                                   AND source_text_hash=translated_source_hash
-                                                  AND translation_text<>''
+                                                  AND has_translation
                                                   AND (translation_state=2 OR translation_origin>1))
                                          AND translation_state<>3
                                     THEN 1 ELSE 0 END) AS untranslated
-                    FROM CurrentCandidates
+                    FROM CandidatesWithTranslationState
                     GROUP BY mod_identity, source_domain
                     ORDER BY mod_identity, source_domain;";
-                Add(command, "@target", targetLanguage ?? string.Empty);
                 Add(command, "@target_language", targetLanguage ?? string.Empty);
+                Add(command, "@include_dll", includeDll ? 1 : 0);
+                Add(command, "@needs_translation", (int)CandidateClassification.NeedsTranslation);
+                Add(command, "@completed", (int)WorkflowRunState.Completed);
                 Add(command, "@xml_version", WorkflowIdentity.XmlAnalyzerVersion);
                 Add(command, "@dll_version", WorkflowIdentity.DllAnalyzerVersion);
                 using (DbDataReader reader = command.ExecuteReader())
@@ -1453,12 +1512,7 @@ namespace AutoTranslator_Core.Workflow.Persistence
             return result;
         }
 
-        public int CountCurrentManagedTranslations(string targetLanguage)
-        {
-            using (DbConnection connection = _connections.OpenConnection())
-            using (DbCommand command = connection.CreateCommand())
-            {
-                command.CommandText = @"SELECT COUNT(*)
+        private const string CurrentManagedTranslationScope = @"
                     FROM Candidates
                     INNER JOIN Mods ON Mods.mod_identity=Candidates.mod_identity
                     INNER JOIN TranslationResults
@@ -1474,13 +1528,77 @@ namespace AutoTranslator_Core.Workflow.Persistence
                       AND ((Candidates.source_domain=0
                             AND Candidates.xml_analyzer_version=@xml_version)
                            OR (Candidates.source_domain=1
-                               AND Candidates.dll_analyzer_version=@dll_version));";
-                Add(command, "@target_language", targetLanguage ?? string.Empty);
-                Add(command, "@translated", (int)CandidateTranslationState.Translated);
-                Add(command, "@xml_version", WorkflowIdentity.XmlAnalyzerVersion);
-                Add(command, "@dll_version", WorkflowIdentity.DllAnalyzerVersion);
-                return Convert.ToInt32(command.ExecuteScalar());
+                               AND Candidates.dll_analyzer_version=@dll_version))";
+
+        public List<(CandidateSourceDomain Domain, string RelativePath, int Count)> CountCurrentManagedTranslationsByFile(
+            string targetLanguage,
+            CancellationToken cancellationToken)
+        {
+            var result = new List<(CandidateSourceDomain, string, int)>();
+            using (DbConnection connection = _connections.OpenConnection())
+            using (DbCommand command = connection.CreateCommand())
+            {
+                command.CommandText = @"SELECT Candidates.source_domain, TranslationResults.managed_output_file, COUNT(*)" +
+                    CurrentManagedTranslationScope + @"
+                    GROUP BY Candidates.source_domain, TranslationResults.managed_output_file COLLATE BINARY;";
+                AddCurrentManagedTranslationParameters(command, targetLanguage);
+                cancellationToken.ThrowIfCancellationRequested();
+                using (DbDataReader reader = command.ExecuteReader())
+                {
+                    while (reader.Read())
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        result.Add(((CandidateSourceDomain)Convert.ToByte(reader[0]),
+                            reader.GetString(1), Convert.ToInt32(reader[2])));
+                    }
+                }
             }
+            return result;
+        }
+
+        public IEnumerable<CandidateRecord> ReadCurrentManagedTranslations(
+            string targetLanguage,
+            CancellationToken cancellationToken)
+        {
+            using (DbConnection connection = _connections.OpenConnection())
+            using (DbCommand command = connection.CreateCommand())
+            {
+                command.CommandText = @"SELECT Candidates.candidate_id, Candidates.source_domain, Mods.package_id,
+                    CASE WHEN Candidates.source_domain=1 THEN Candidates.context_json ELSE '' END,
+                    TranslationResults.managed_output_file, TranslationResults.managed_output_key,
+                    TranslationResults.translation_text, TranslationResults.translation_origin" +
+                    CurrentManagedTranslationScope + @"
+                    ORDER BY Candidates.source_domain, Mods.package_id,
+                        TranslationResults.managed_output_file COLLATE BINARY, Candidates.candidate_id COLLATE BINARY;";
+                AddCurrentManagedTranslationParameters(command, targetLanguage);
+                cancellationToken.ThrowIfCancellationRequested();
+                using (DbDataReader reader = command.ExecuteReader())
+                {
+                    while (reader.Read())
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        yield return new CandidateRecord
+                        {
+                            CandidateId = reader.GetString(0),
+                            SourceDomain = (CandidateSourceDomain)Convert.ToByte(reader[1]),
+                            PackageId = reader.GetString(2),
+                            ContextJson = reader.GetString(3),
+                            TranslationFileRelativePath = reader.GetString(4),
+                            TranslationEntryKey = reader.GetString(5),
+                            TranslationText = reader.GetString(6),
+                            TranslationOrigin = (TranslationOrigin)Convert.ToByte(reader[7])
+                        };
+                    }
+                }
+            }
+        }
+
+        private static void AddCurrentManagedTranslationParameters(DbCommand command, string targetLanguage)
+        {
+            Add(command, "@target_language", targetLanguage ?? string.Empty);
+            Add(command, "@translated", (int)CandidateTranslationState.Translated);
+            Add(command, "@xml_version", WorkflowIdentity.XmlAnalyzerVersion);
+            Add(command, "@dll_version", WorkflowIdentity.DllAnalyzerVersion);
         }
 
         public List<CandidateRecord> GetCurrentManagedTranslationsPage(
@@ -1509,33 +1627,15 @@ namespace AutoTranslator_Core.Workflow.Persistence
                     TranslationResults.error_text AS translation_error,
                     TranslationResults.last_sync_status AS last_sync_status,
                     TranslationResults.last_sync_error AS last_sync_error,
-                    TranslationResults.last_synced_utc AS last_synced_utc
-                    FROM Candidates
-                    INNER JOIN Mods ON Mods.mod_identity=Candidates.mod_identity
-                    INNER JOIN TranslationResults
-                        ON TranslationResults.candidate_id=Candidates.candidate_id
-                       AND TranslationResults.target_language=@target_language
-                    WHERE Candidates.candidate_id>@after_candidate_id COLLATE BINARY
+                    TranslationResults.last_synced_utc AS last_synced_utc" +
+                    CurrentManagedTranslationScope + @"
+                      AND Candidates.candidate_id>@after_candidate_id COLLATE BINARY
                       AND (@changed_sources_only=0 OR TranslationResults.last_sync_status='SourceChanged')
-                      AND Candidates.is_present=1
-                      AND Candidates.mod_version_fingerprint=Mods.version_fingerprint
-                      AND TranslationResults.translation_state=@translated
-                      AND TranslationResults.translation_text<>''
-                      AND TranslationResults.source_text_hash_at_translation=Candidates.source_text_hash
-                      AND TranslationResults.managed_output_file<>''
-                      AND TranslationResults.managed_output_key<>''
-                      AND ((Candidates.source_domain=0
-                            AND Candidates.xml_analyzer_version=@xml_version)
-                           OR (Candidates.source_domain=1
-                               AND Candidates.dll_analyzer_version=@dll_version))
                     ORDER BY Candidates.candidate_id COLLATE BINARY
                     LIMIT @page_size;";
-                Add(command, "@target_language", targetLanguage ?? string.Empty);
+                AddCurrentManagedTranslationParameters(command, targetLanguage);
                 Add(command, "@after_candidate_id", afterCandidateId ?? string.Empty);
                 Add(command, "@changed_sources_only", changedSourcesOnly ? 1 : 0);
-                Add(command, "@translated", (int)CandidateTranslationState.Translated);
-                Add(command, "@xml_version", WorkflowIdentity.XmlAnalyzerVersion);
-                Add(command, "@dll_version", WorkflowIdentity.DllAnalyzerVersion);
                 Add(command, "@page_size", pageSize);
                 using (DbDataReader reader = command.ExecuteReader())
                     while (reader.Read()) result.Add(ReadCandidate(reader));
@@ -1932,143 +2032,12 @@ namespace AutoTranslator_Core.Workflow.Persistence
             }
         }
 
-        public void SaveExternalTranslation(
-            string candidateId,
-            string targetLanguage,
-            string translationText,
-            TranslationOrigin origin,
-            string sourcePackageId,
-            string sourceFileRelativePath,
-            string sourceEntryKey)
+        private static void BindObservedGeneratedTranslations(DbConnection connection,
+            DbTransaction transaction, string modIdentity, string targetLanguage)
         {
-            using (DbConnection connection = _connections.OpenConnection())
             using (DbCommand command = connection.CreateCommand())
             {
-                command.CommandText = @"INSERT INTO TranslationResults
-                    (candidate_id, target_language, translation_state, translation_origin, translation_text,
-                     translation_hash, source_text_hash_at_translation, source_file_relative_path,
-                     source_entry_key, source_package_id, validation_status, last_sync_status,
-                     last_sync_error, last_synced_utc, updated_utc)
-                    SELECT candidate_id, @target, @state, @origin, @text, @hash, source_text_hash, @source_file,
-                           @source_key, @source_package, 'Valid', 'Synced', '', @updated, @updated
-                           FROM Candidates WHERE candidate_id=@id
-                    ON CONFLICT(candidate_id, target_language) DO UPDATE SET
-                    translation_state=excluded.translation_state, translation_origin=excluded.translation_origin,
-                    translation_text=excluded.translation_text, translation_hash=excluded.translation_hash,
-                    source_text_hash_at_translation=excluded.source_text_hash_at_translation,
-                    source_file_relative_path=excluded.source_file_relative_path,
-                    source_entry_key=excluded.source_entry_key,
-                    source_package_id=excluded.source_package_id,
-                    validation_status='Valid',
-                    last_sync_status=CASE WHEN TranslationResults.managed_output_file<>''
-                        THEN 'SourceChanged' ELSE 'Synced' END,
-                    last_sync_error='', last_synced_utc=excluded.last_synced_utc,
-                    error_text='', ai_provider='', ai_model='', ai_prompt_version='',
-                    ai_run_id='', ai_batch_index=0, updated_utc=excluded.updated_utc
-                    WHERE excluded.translation_origin >= TranslationResults.translation_origin;";
-                Add(command, "@target", targetLanguage);
-                Add(command, "@state", (int)CandidateTranslationState.Translated);
-                Add(command, "@origin", (int)origin);
-                Add(command, "@text", translationText);
-                Add(command, "@hash", WorkflowIdentity.HashText(translationText));
-                Add(command, "@source_file", sourceFileRelativePath);
-                Add(command, "@source_key", sourceEntryKey);
-                Add(command, "@source_package", sourcePackageId);
-                Add(command, "@updated", ToDbTime(DateTime.UtcNow));
-                Add(command, "@id", candidateId);
-                command.ExecuteNonQuery();
-            }
-        }
-
-        public void ResetExternalTranslation(
-            string candidateId,
-            string targetLanguage)
-        {
-            using (DbConnection connection = _connections.OpenConnection())
-            using (DbCommand command = connection.CreateCommand())
-            {
-                command.CommandText = @"UPDATE TranslationResults SET
-                    translation_state=0, translation_origin=0, translation_text='', translation_hash='',
-                    source_text_hash_at_translation='', source_package_id='',
-                    source_file_relative_path='', source_entry_key='', validation_status='',
-                    ai_provider='', ai_model='', ai_prompt_version='', ai_run_id='', ai_batch_index=0,
-                    last_sync_status='SourceMissing',
-                    last_sync_error='External translation source changed', updated_utc=@updated
-                    WHERE candidate_id=@candidate AND target_language=@target
-                      AND translation_origin IN (@native, @third_party);";
-                Add(command, "@updated", ToDbTime(DateTime.UtcNow));
-                Add(command, "@candidate", candidateId);
-                Add(command, "@target", targetLanguage);
-                Add(command, "@native", (int)TranslationOrigin.ModNative);
-                Add(command, "@third_party", (int)TranslationOrigin.ThirdParty);
-                command.ExecuteNonQuery();
-            }
-        }
-
-        public void RemoveMissingExternalTranslations(
-            string modIdentity,
-            string targetLanguage,
-            ICollection<string> detectedCandidateIds)
-        {
-            using (DbConnection connection = _connections.OpenConnection())
-            using (DbTransaction transaction = connection.BeginTransaction())
-            {
-                CreateAndFillTemporarySelection(
-                    connection,
-                    CurrentExternalTranslationsTable,
-                    CandidateIdColumn,
-                    detectedCandidateIds ?? Array.Empty<string>(),
-                    transaction);
-                CreateAndFillTemporarySelection(connection, CurrentLoadedNativeSourcesTable,
-                    ModIdentityColumn, _loadedNativeSources, transaction);
-                using (DbCommand markMissing = connection.CreateCommand())
-                {
-                    markMissing.Transaction = transaction;
-                    markMissing.CommandText = @"UPDATE TranslationResults SET
-                        translation_state=0, translation_origin=0,
-                        translation_text='', translation_hash='', source_text_hash_at_translation='',
-                        source_package_id='', source_file_relative_path='', source_entry_key='',
-                        validation_status='', error_text='', last_sync_status='SourceMissing',
-                        last_sync_error='External translation source is no longer present',
-                        updated_utc=@updated
-                        WHERE target_language=@target
-                        AND translation_origin IN (@native, @third_party)
-                        AND candidate_id IN (
-                            SELECT Candidates.candidate_id FROM Candidates
-                            INNER JOIN Mods ON Mods.mod_identity=Candidates.mod_identity
-                            WHERE Candidates.mod_identity=@mod
-                              AND Candidates.source_domain=@xml_domain
-                              AND Candidates.is_present=1
-                              AND " + GetCurrentAnalyzerCandidateSql() + @")
-                        AND NOT EXISTS (
-                            SELECT 1 FROM NativeTranslationScans scan
-                            JOIN Mods provider ON provider.mod_identity=scan.mod_identity
-                            JOIN " + CurrentLoadedNativeSourcesTable + @" loaded
-                              ON loaded.mod_identity=provider.mod_identity
-                            WHERE scan.target_language=@target AND scan.state IN ('Failed','Partial')
-                              AND lower(provider.package_id)=lower(TranslationResults.source_package_id))
-                        AND NOT EXISTS (SELECT 1 FROM " + CurrentExternalTranslationsTable + @" current
-                            WHERE current.candidate_id=TranslationResults.candidate_id);";
-                    Add(markMissing, "@updated", ToDbTime(DateTime.UtcNow));
-                    Add(markMissing, "@target", targetLanguage);
-                    Add(markMissing, "@target_language", targetLanguage);
-                    Add(markMissing, "@native", (int)TranslationOrigin.ModNative);
-                    Add(markMissing, "@third_party", (int)TranslationOrigin.ThirdParty);
-                    Add(markMissing, "@mod", modIdentity);
-                    Add(markMissing, "@xml_domain", (int)CandidateSourceDomain.Xml);
-                    Add(markMissing, "@xml_version", WorkflowIdentity.XmlAnalyzerVersion);
-                    Add(markMissing, "@dll_version", WorkflowIdentity.DllAnalyzerVersion);
-                    markMissing.ExecuteNonQuery();
-                }
-                transaction.Commit();
-            }
-        }
-
-        public void BindObservedGeneratedTranslations(string modIdentity, string targetLanguage)
-        {
-            using (DbConnection connection = _connections.OpenConnection())
-            using (DbCommand command = connection.CreateCommand())
-            {
+                command.Transaction = transaction;
                 command.CommandText = @"INSERT OR IGNORE INTO TranslationResults
                     (candidate_id, target_language, translation_state, translation_origin, translation_text,
                      translation_hash, source_text_hash_at_translation, managed_output_file,
@@ -2085,6 +2054,9 @@ namespace AutoTranslator_Core.Workflow.Persistence
                     WHERE Candidates.mod_identity=@mod
                       AND Candidates.is_present=1
                       AND " + GetCurrentAnalyzerCandidateSql() + @"
+                      AND NOT EXISTS (SELECT 1 FROM TranslationResults current_translation
+                          WHERE current_translation.candidate_id=Candidates.candidate_id
+                            AND current_translation.target_language=@target)
                       AND Candidates.output_relative_path<>'' AND Candidates.output_entry_key<>'';";
                 Add(command, "@target", targetLanguage);
                 Add(command, "@target_language", targetLanguage);
@@ -2169,6 +2141,28 @@ namespace AutoTranslator_Core.Workflow.Persistence
                 }
                 transaction.Commit();
             }
+            lock (_languagesWithoutPendingFileOperations)
+                foreach (PendingFileOperationRecord operation in operations)
+                    if (operation != null) _languagesWithoutPendingFileOperations.Remove(operation.TargetLanguage);
+        }
+
+        internal bool HasPendingFileOperations(string targetLanguage)
+        {
+            // Once checked, a language stays clear until this repository registers a new operation.
+            lock (_languagesWithoutPendingFileOperations)
+            {
+                if (_languagesWithoutPendingFileOperations.Contains(targetLanguage)) return false;
+                using (DbConnection connection = _connections.OpenConnection())
+                using (DbCommand command = connection.CreateCommand())
+                {
+                    command.CommandText = @"SELECT 1 FROM PendingFileOperations
+                        WHERE state IN (0,2) AND target_language=@target LIMIT 1;";
+                    Add(command, "@target", targetLanguage);
+                    if (command.ExecuteScalar() != null) return true;
+                }
+                _languagesWithoutPendingFileOperations.Add(targetLanguage);
+                return false;
+            }
         }
 
         public List<PendingFileOperationRecord> GetPendingFileOperations(string targetLanguage)
@@ -2177,8 +2171,14 @@ namespace AutoTranslator_Core.Workflow.Persistence
             using (DbConnection connection = _connections.OpenConnection())
             using (DbCommand command = connection.CreateCommand())
             {
-                command.CommandText = @"SELECT * FROM PendingFileOperations
-                    WHERE state IN (0,2) AND target_language=@target ORDER BY created_utc;";
+                command.CommandText = @"SELECT pending.*, EXISTS (
+                        SELECT 1 FROM PendingFileOperations newer
+                        WHERE newer.candidate_id=pending.candidate_id
+                          AND newer.target_language=pending.target_language
+                          AND newer.rowid>pending.rowid) AS has_newer_operation
+                    FROM PendingFileOperations pending
+                    WHERE pending.state IN (0,2) AND pending.target_language=@target
+                    ORDER BY pending.rowid;";
                 Add(command, "@target", targetLanguage);
                 using (DbDataReader reader = command.ExecuteReader())
                 {
@@ -2190,6 +2190,7 @@ namespace AutoTranslator_Core.Workflow.Persistence
                             CandidateId = Convert.ToString(reader["candidate_id"]),
                             TargetLanguage = Convert.ToString(reader["target_language"]),
                             OperationKind = Convert.ToInt32(reader["operation_kind"]),
+                            HasNewerOperation = Convert.ToInt32(reader["has_newer_operation"]) != 0,
                             TranslationOrigin = (TranslationOrigin)Convert.ToInt32(reader["translation_origin"]),
                             RelativePath = Convert.ToString(reader["relative_path"]),
                             EntryKey = Convert.ToString(reader["entry_key"]),
@@ -2336,7 +2337,7 @@ namespace AutoTranslator_Core.Workflow.Persistence
             using (DbCommand command = connection.CreateCommand())
             {
                 command.CommandText = @"UPDATE PendingFileOperations SET state=2, completed_utc=@completed,
-                    error_text=@error WHERE operation_id=@operation;";
+                    error_text=@error WHERE operation_id=@operation AND state IN (0,2);";
                 Add(command, "@completed", ToDbTime(DateTime.UtcNow));
                 Add(command, "@error", error?.Message ?? string.Empty);
                 Add(command, "@operation", operationId.ToString("N"));
@@ -2660,7 +2661,8 @@ namespace AutoTranslator_Core.Workflow.Persistence
             Func<long, string> resultJsonFactory,
             Action<int, int, string> progress = null,
             CancellationToken cancellationToken = default(CancellationToken),
-            bool restoredFilesAreAuthoritative = false)
+            bool restoredFilesAreAuthoritative = false,
+            ICollection<Guid> supersededPendingOperations = null)
         {
             targetLanguage = targetLanguage ?? string.Empty;
             string now = ToDbTime(DateTime.UtcNow);
@@ -2819,6 +2821,21 @@ namespace AutoTranslator_Core.Workflow.Persistence
                         progress?.Invoke(completedUnits, totalUnits, "写入译文状态变更");
                 }
 
+                foreach (Guid operationId in supersededPendingOperations ?? Array.Empty<Guid>())
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    using (DbCommand command = connection.CreateCommand())
+                    {
+                        command.Transaction = transaction;
+                        command.CommandText = @"UPDATE PendingFileOperations SET state=3,
+                            completed_utc=@completed, error_text='Superseded by a different file value.'
+                            WHERE operation_id=@operation AND state IN (0,2);";
+                        Add(command, "@completed", now);
+                        Add(command, "@operation", operationId.ToString("N"));
+                        command.ExecuteNonQuery();
+                    }
+                }
+
                 using (DbCommand deleteObserved = connection.CreateCommand())
                 {
                     deleteObserved.Transaction = transaction;
@@ -2930,110 +2947,94 @@ namespace AutoTranslator_Core.Workflow.Persistence
             }
         }
 
+        private static DbCommand CreateCandidateUpsertCommand(DbConnection connection)
+        {
+            DbCommand command = connection.CreateCommand();
+            command.CommandText = @"INSERT INTO Candidates
+                (candidate_id, mod_identity, mod_version_fingerprint, snapshot_id, source_domain, entry_kind, logical_locator, context_json, output_relative_path, output_entry_key,
+                 source_file_relative_path, source_line_number, source_line_end, source_text, source_text_hash, content_fingerprint, estimated_tokens,
+                 identity_schema_version, entry_identity,
+                 classification_flags, xml_analyzer_version, xml_analysis_fingerprint, dll_analyzer_version,
+                 dll_analysis_fingerprint, xml_reason_code, dll_reason_code, is_present, updated_utc)
+                VALUES (@id, @mod, @mod_version, @snapshot, @domain, @kind, @locator, @context, @output_path, @output_key, @file, @line, @line_end, @source, @source_hash,
+                        @content, @estimated_tokens, @identity_version, @entry_identity, @flags, @xml_version, @xml_fingerprint, @dll_version, @dll_fingerprint,
+                        @xml_reason, @dll_reason, 1, @updated)
+                ON CONFLICT(candidate_id) DO UPDATE SET
+                mod_version_fingerprint=excluded.mod_version_fingerprint,
+                snapshot_id=excluded.snapshot_id,
+                source_file_relative_path=excluded.source_file_relative_path,
+                context_json=excluded.context_json,
+                output_relative_path=excluded.output_relative_path,
+                output_entry_key=excluded.output_entry_key,
+                source_line_number=excluded.source_line_number,
+                source_line_end=excluded.source_line_end,
+                source_text=excluded.source_text,
+                content_fingerprint=excluded.content_fingerprint,
+                estimated_tokens=excluded.estimated_tokens,
+                identity_schema_version=excluded.identity_schema_version,
+                entry_identity=excluded.entry_identity,
+                is_present=1,
+                classification_flags=CASE WHEN Candidates.source_text_hash=excluded.source_text_hash AND
+                    ((@is_xml=1 AND Candidates.xml_analysis_fingerprint=excluded.xml_analysis_fingerprint) OR
+                     (@is_xml=0 AND Candidates.dll_analysis_fingerprint=excluded.dll_analysis_fingerprint))
+                    THEN ((Candidates.classification_flags & @keep_layer_mask) | (excluded.classification_flags & @layer_mask))
+                    ELSE ((Candidates.classification_flags & 240) | (excluded.classification_flags & @layer_mask)) END,
+                xml_analyzer_version=CASE WHEN @is_xml=1 THEN excluded.xml_analyzer_version ELSE Candidates.xml_analyzer_version END,
+                xml_analysis_fingerprint=CASE WHEN @is_xml=1 THEN excluded.xml_analysis_fingerprint ELSE Candidates.xml_analysis_fingerprint END,
+                dll_analyzer_version=CASE WHEN @is_xml=0 THEN excluded.dll_analyzer_version ELSE Candidates.dll_analyzer_version END,
+                dll_analysis_fingerprint=CASE WHEN @is_xml=0 THEN excluded.dll_analysis_fingerprint ELSE Candidates.dll_analysis_fingerprint END,
+                xml_reason_code=CASE WHEN @is_xml=1 THEN excluded.xml_reason_code ELSE Candidates.xml_reason_code END,
+                dll_reason_code=CASE WHEN @is_xml=0 THEN excluded.dll_reason_code ELSE Candidates.dll_reason_code END,
+                source_text_hash=excluded.source_text_hash, updated_utc=excluded.updated_utc;";
+            return command;
+        }
+
         private static void UpsertCandidate(
-            DbConnection connection,
-            DbTransaction transaction,
+            DbCommand command,
             CandidateRecord candidate,
             ClassificationLayer layer,
             int layerMask)
         {
-            using (DbCommand invalidate = connection.CreateCommand())
-            {
-                invalidate.Transaction = transaction;
-                invalidate.CommandText = @"UPDATE TranslationResults SET
-                    translation_state=0, translation_origin=0,
-                    translation_text='', translation_hash='',
-                    source_package_id='', source_file_relative_path='', source_entry_key='',
-                    validation_status='', error_text='', last_sync_status='SourceTextChanged',
-                    last_sync_error='Source text changed', updated_utc=@updated
-                    WHERE candidate_id=@id AND EXISTS (
-                        SELECT 1 FROM Candidates
-                        WHERE candidate_id=@id AND source_text_hash<>@source_hash);";
-                Add(invalidate, "@id", candidate.CandidateId);
-                Add(invalidate, "@source_hash", candidate.SourceTextHash);
-                Add(invalidate, "@updated", ToDbTime(DateTime.UtcNow));
-                invalidate.ExecuteNonQuery();
-            }
-            using (DbCommand command = connection.CreateCommand())
-            {
-                command.Transaction = transaction;
-                command.CommandText = @"INSERT INTO Candidates
-                    (candidate_id, mod_identity, mod_version_fingerprint, snapshot_id, source_domain, entry_kind, logical_locator, context_json, output_relative_path, output_entry_key,
-                     source_file_relative_path, source_line_number, source_line_end, source_text, source_text_hash, content_fingerprint, estimated_tokens,
-                     identity_schema_version, entry_identity,
-                     classification_flags, xml_analyzer_version, xml_analysis_fingerprint, dll_analyzer_version,
-                     dll_analysis_fingerprint, xml_reason_code, dll_reason_code, is_present, updated_utc)
-                    VALUES (@id, @mod, @mod_version, @snapshot, @domain, @kind, @locator, @context, @output_path, @output_key, @file, @line, @line_end, @source, @source_hash,
-                            @content, @estimated_tokens, @identity_version, @entry_identity, @flags, @xml_version, @xml_fingerprint, @dll_version, @dll_fingerprint,
-                            @xml_reason, @dll_reason, 1, @updated)
-                    ON CONFLICT(candidate_id) DO UPDATE SET
-                    mod_version_fingerprint=excluded.mod_version_fingerprint,
-                    snapshot_id=excluded.snapshot_id,
-                    source_file_relative_path=excluded.source_file_relative_path,
-                    context_json=excluded.context_json,
-                    output_relative_path=excluded.output_relative_path,
-                    output_entry_key=excluded.output_entry_key,
-                    source_line_number=excluded.source_line_number,
-                    source_line_end=excluded.source_line_end,
-                    source_text=excluded.source_text,
-                    content_fingerprint=excluded.content_fingerprint,
-                    estimated_tokens=excluded.estimated_tokens,
-                    identity_schema_version=excluded.identity_schema_version,
-                    entry_identity=excluded.entry_identity,
-                    is_present=1,
-                    classification_flags=CASE WHEN Candidates.source_text_hash=excluded.source_text_hash AND
-                        ((@is_xml=1 AND Candidates.xml_analysis_fingerprint=excluded.xml_analysis_fingerprint) OR
-                         (@is_xml=0 AND Candidates.dll_analysis_fingerprint=excluded.dll_analysis_fingerprint))
-                        THEN ((Candidates.classification_flags & @keep_layer_mask) | (excluded.classification_flags & @layer_mask))
-                        ELSE ((Candidates.classification_flags & 240) | (excluded.classification_flags & @layer_mask)) END,
-                    xml_analyzer_version=CASE WHEN @is_xml=1 THEN excluded.xml_analyzer_version ELSE Candidates.xml_analyzer_version END,
-                    xml_analysis_fingerprint=CASE WHEN @is_xml=1 THEN excluded.xml_analysis_fingerprint ELSE Candidates.xml_analysis_fingerprint END,
-                    dll_analyzer_version=CASE WHEN @is_xml=0 THEN excluded.dll_analyzer_version ELSE Candidates.dll_analyzer_version END,
-                    dll_analysis_fingerprint=CASE WHEN @is_xml=0 THEN excluded.dll_analysis_fingerprint ELSE Candidates.dll_analysis_fingerprint END,
-                    xml_reason_code=CASE WHEN @is_xml=1 THEN excluded.xml_reason_code ELSE Candidates.xml_reason_code END,
-                    dll_reason_code=CASE WHEN @is_xml=0 THEN excluded.dll_reason_code ELSE Candidates.dll_reason_code END,
-                    source_text_hash=excluded.source_text_hash, updated_utc=excluded.updated_utc;";
-                Add(command, "@id", candidate.CandidateId);
-                Add(command, "@mod", candidate.ModIdentity);
-                Add(command, "@mod_version", candidate.ModVersionFingerprint);
-                Add(command, "@snapshot", candidate.SnapshotId);
-                Add(command, "@domain", (int)candidate.SourceDomain);
-                Add(command, "@kind", candidate.EntryKind);
-                Add(command, "@locator", candidate.LogicalLocator);
-                Add(command, "@context", candidate.ContextJson);
-                Add(command, "@output_path", candidate.DefaultOutputFileRelativePath);
-                Add(command, "@output_key", candidate.TranslationEntryKey);
-                Add(command, "@file", candidate.SourceFileRelativePath);
-                Add(command, "@line", candidate.SourceLineNumber);
-                Add(command, "@line_end", candidate.SourceLineEnd);
-                Add(command, "@source", candidate.SourceText);
-                Add(command, "@source_hash", candidate.SourceTextHash);
-                Add(command, "@content", candidate.ContentFingerprint);
-                Add(command, "@estimated_tokens", candidate.EstimatedTokens > 0
-                    ? candidate.EstimatedTokens
-                    : ApproximateTokenEstimator.Estimate(candidate.SourceText));
-                Add(command, "@identity_version",
-                    string.IsNullOrWhiteSpace(candidate.IdentitySchemaVersion)
-                        ? WorkflowIdentity.CandidateIdentitySchemaVersion
-                        : candidate.IdentitySchemaVersion);
-                Add(command, "@entry_identity",
-                    string.IsNullOrWhiteSpace(candidate.EntryIdentity)
-                        ? WorkflowIdentity.CreateReadableEntryIdentity(
-                            candidate.SourceDomain, candidate.EntryKind, candidate.LogicalLocator)
-                        : candidate.EntryIdentity);
-                Add(command, "@flags", candidate.ClassificationFlags);
-                Add(command, "@xml_version", candidate.XmlAnalyzerVersion);
-                Add(command, "@xml_fingerprint", candidate.XmlAnalysisFingerprint);
-                Add(command, "@dll_version", candidate.DllAnalyzerVersion);
-                Add(command, "@dll_fingerprint", candidate.DllAnalysisFingerprint);
-                Add(command, "@xml_reason", candidate.XmlReasonCode);
-                Add(command, "@dll_reason", candidate.DllReasonCode);
-                Add(command, "@updated", ToDbTime(candidate.UpdatedUtc == default(DateTime) ? DateTime.UtcNow : candidate.UpdatedUtc));
-                Add(command, "@keep_layer_mask", 255 ^ layerMask);
-                Add(command, "@layer_mask", layerMask);
-                Add(command, "@is_xml", layer == ClassificationLayer.Xml ? 1 : 0);
-                command.ExecuteNonQuery();
-            }
+            SetParameter(command, "@id", candidate.CandidateId);
+            SetParameter(command, "@mod", candidate.ModIdentity);
+            SetParameter(command, "@mod_version", candidate.ModVersionFingerprint);
+            SetParameter(command, "@snapshot", candidate.SnapshotId);
+            SetParameter(command, "@domain", (int)candidate.SourceDomain);
+            SetParameter(command, "@kind", candidate.EntryKind);
+            SetParameter(command, "@locator", candidate.LogicalLocator);
+            SetParameter(command, "@context", candidate.ContextJson);
+            SetParameter(command, "@output_path", candidate.DefaultOutputFileRelativePath);
+            SetParameter(command, "@output_key", candidate.TranslationEntryKey);
+            SetParameter(command, "@file", candidate.SourceFileRelativePath);
+            SetParameter(command, "@line", candidate.SourceLineNumber);
+            SetParameter(command, "@line_end", candidate.SourceLineEnd);
+            SetParameter(command, "@source", candidate.SourceText);
+            SetParameter(command, "@source_hash", candidate.SourceTextHash);
+            SetParameter(command, "@content", candidate.ContentFingerprint);
+            SetParameter(command, "@estimated_tokens", candidate.EstimatedTokens > 0
+                ? candidate.EstimatedTokens
+                : ApproximateTokenEstimator.Estimate(candidate.SourceText));
+            SetParameter(command, "@identity_version",
+                string.IsNullOrWhiteSpace(candidate.IdentitySchemaVersion)
+                    ? WorkflowIdentity.CandidateIdentitySchemaVersion
+                    : candidate.IdentitySchemaVersion);
+            SetParameter(command, "@entry_identity",
+                string.IsNullOrWhiteSpace(candidate.EntryIdentity)
+                    ? WorkflowIdentity.CreateReadableEntryIdentity(
+                        candidate.SourceDomain, candidate.EntryKind, candidate.LogicalLocator)
+                    : candidate.EntryIdentity);
+            SetParameter(command, "@flags", candidate.ClassificationFlags);
+            SetParameter(command, "@xml_version", candidate.XmlAnalyzerVersion);
+            SetParameter(command, "@xml_fingerprint", candidate.XmlAnalysisFingerprint);
+            SetParameter(command, "@dll_version", candidate.DllAnalyzerVersion);
+            SetParameter(command, "@dll_fingerprint", candidate.DllAnalysisFingerprint);
+            SetParameter(command, "@xml_reason", candidate.XmlReasonCode);
+            SetParameter(command, "@dll_reason", candidate.DllReasonCode);
+            SetParameter(command, "@updated", ToDbTime(candidate.UpdatedUtc == default(DateTime) ? DateTime.UtcNow : candidate.UpdatedUtc));
+            SetParameter(command, "@keep_layer_mask", 255 ^ layerMask);
+            SetParameter(command, "@layer_mask", layerMask);
+            SetParameter(command, "@is_xml", layer == ClassificationLayer.Xml ? 1 : 0);
+            command.ExecuteNonQuery();
         }
 
         private static CandidateRecord ReadCandidate(DbDataReader reader)
@@ -3115,14 +3116,15 @@ namespace AutoTranslator_Core.Workflow.Persistence
                                      " (" + safeColumnName + " TEXT PRIMARY KEY); DELETE FROM " + safeTableName + ";";
                 create.ExecuteNonQuery();
             }
-            foreach (string value in values ?? Enumerable.Empty<string>())
+            using (DbCommand insert = connection.CreateCommand())
             {
-                using (DbCommand insert = connection.CreateCommand())
+                insert.Transaction = transaction;
+                insert.CommandText = "INSERT OR IGNORE INTO " + safeTableName +
+                                     "(" + safeColumnName + ") VALUES (@value);";
+                Add(insert, "@value", string.Empty);
+                foreach (string value in values ?? Enumerable.Empty<string>())
                 {
-                    insert.Transaction = transaction;
-                    insert.CommandText = "INSERT OR IGNORE INTO " + safeTableName +
-                                         "(" + safeColumnName + ") VALUES (@value);";
-                    Add(insert, "@value", value ?? string.Empty);
+                    insert.Parameters[0].Value = value ?? string.Empty;
                     insert.ExecuteNonQuery();
                 }
             }

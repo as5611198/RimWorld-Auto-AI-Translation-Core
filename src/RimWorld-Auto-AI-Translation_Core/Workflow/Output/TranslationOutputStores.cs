@@ -6,8 +6,11 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Xml;
 using System.Xml.Linq;
+using Verse;
 
 namespace AutoTranslator_Core.Workflow.Output
 {
@@ -73,6 +76,29 @@ namespace AutoTranslator_Core.Workflow.Output
             }
         }
 
+        internal string GetXmlOutputPath(string relativePath)
+        {
+            return _xml.ResolveInsidePack(relativePath);
+        }
+
+        internal void RebuildFiles(
+            List<List<TranslationOutputWrite>> files,
+            string targetLanguage,
+            Action<CandidateSourceDomain, int> reportFileWritten,
+            CancellationToken cancellationToken)
+        {
+            _xml.WriteFiles(files.Where(file => file[0].Candidate.SourceDomain == CandidateSourceDomain.Xml).ToList(),
+                targetLanguage, cancellationToken, rebuilding: true,
+                reportFileWritten: count => reportFileWritten(CandidateSourceDomain.Xml, count));
+            foreach (List<TranslationOutputWrite> file in files.Where(
+                         file => file[0].Candidate.SourceDomain == CandidateSourceDomain.Dll))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                _dll.WriteBatch(file, targetLanguage);
+                reportFileWritten(CandidateSourceDomain.Dll, file.Count);
+            }
+        }
+
         public void Delete(CandidateRecord candidate, string targetLanguage, TranslationWriteTarget target)
         {
             Select(candidate).Delete(candidate, targetLanguage, target);
@@ -89,7 +115,6 @@ namespace AutoTranslator_Core.Workflow.Output
 
     public sealed class XmlTranslationOutputStore : ITranslationOutputStore
     {
-        private static readonly object FileGate = new object();
         private readonly string _packRoot;
 
         public XmlTranslationOutputStore(string generatedPackRoot)
@@ -149,40 +174,110 @@ namespace AutoTranslator_Core.Workflow.Output
 
         public void WriteBatch(IList<TranslationOutputWrite> writes, string targetLanguage)
         {
-            foreach (IGrouping<string, TranslationOutputWrite> fileGroup in
-                     (writes ?? Array.Empty<TranslationOutputWrite>())
-                     .Where(write => write?.Candidate != null && write.Target != null)
-                     .GroupBy(write => write.Target.RelativePath, WorkflowPath.Comparer))
+            List<List<TranslationOutputWrite>> files = (writes ?? Array.Empty<TranslationOutputWrite>())
+                .Where(write => write?.Candidate != null && write.Target != null)
+                .GroupBy(write => write.Target.RelativePath, WorkflowPath.Comparer)
+                .Select(group => group.ToList())
+                .ToList();
+            WriteFiles(files, targetLanguage, CancellationToken.None);
+        }
+
+        internal void WriteFiles(
+            List<List<TranslationOutputWrite>> files,
+            string targetLanguage,
+            CancellationToken cancellationToken,
+            bool rebuilding = false,
+            Action<int> reportFileWritten = null)
+        {
+            if (files.Count == 0) return;
+            Dictionary<string, string> questPaths = ResolveQuestOutputPaths(files, cancellationToken);
+            void WriteFile(List<TranslationOutputWrite> writes)
             {
-                string fullPath = ResolveInsidePack(fileGroup.Key);
-                lock (FileGate)
+                WriteXmlFile(writes, targetLanguage, questPaths, rebuilding, cancellationToken);
+                reportFileWritten?.Invoke(writes.Count);
+            }
+
+            if (rebuilding && files.Count > 1)
+            {
+                Parallel.ForEach(files, new ParallelOptions
                 {
-                    XDocument document = File.Exists(fullPath)
-                        ? XDocument.Load(fullPath, LoadOptions.PreserveWhitespace)
-                        : new XDocument(
-                            new XDeclaration("1.0", "utf-8", null),
-                            new XElement("LanguageData"));
-                    if (document.Root == null) document.Add(new XElement("LanguageData"));
-                    Dictionary<string, TranslationOutputWrite> changed =
-                        new Dictionary<string, TranslationOutputWrite>(StringComparer.Ordinal);
-                    foreach (TranslationOutputWrite write in fileGroup)
+                    MaxDegreeOfParallelism = Math.Min(4, Environment.ProcessorCount),
+                    CancellationToken = cancellationToken
+                }, WriteFile);
+                return;
+            }
+
+            foreach (List<TranslationOutputWrite> writes in files)
+                WriteFile(writes);
+        }
+
+        private void WriteXmlFile(
+            List<TranslationOutputWrite> writes,
+            string targetLanguage,
+            Dictionary<string, string> questPaths,
+            bool skipUnchanged,
+            CancellationToken cancellationToken)
+        {
+            string relativePath = writes[0].Target.RelativePath;
+            string fullPath = ResolveInsidePack(relativePath);
+            bool defInjected = TranslationXmlDictionaryParser.IsDefInjectedPath(relativePath);
+            bool isQuestFile = QuestTranslationPath.IsQuestDefFile(relativePath);
+            lock (TranslationXmlAtomicFileStore.GetFileLock(fullPath))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                XDocument document = File.Exists(fullPath)
+                    ? XDocument.Load(fullPath, LoadOptions.PreserveWhitespace)
+                    : new XDocument(new XDeclaration("1.0", "utf-8", null), new XElement("LanguageData"));
+                if (document.Root == null) document.Add(new XElement("LanguageData"));
+                Dictionary<string, XElement> elements = IndexValueElements(document.Root, defInjected);
+                var written = new Dictionary<string, TranslationOutputWrite>(StringComparer.Ordinal);
+                bool fileChanged = !skipUnchanged;
+
+                foreach (TranslationOutputWrite write in writes)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    string entryKey = write.Target.EntryKey ?? string.Empty;
+                    if (isQuestFile && questPaths.TryGetValue(entryKey, out string questPath))
+                        entryKey = questPath;
+                    if (isQuestFile && QuestTranslationPath.HasSlateRefSuffix(entryKey))
                     {
-                        string entryKey = write.Target.EntryKey ?? string.Empty;
-                        XElement element = document.Root.Elements().FirstOrDefault(item =>
-                            string.Equals(item.Name.LocalName, entryKey, StringComparison.Ordinal));
-                        if (element == null)
+                        string legacyKey = QuestTranslationPath.LegacyKey(entryKey);
+                        if (elements.Remove(legacyKey))
                         {
-                            try { element = new XElement(entryKey); }
-                            catch (XmlException ex)
-                            {
-                                throw new InvalidDataException(
-                                    "Invalid translation entry key: " + entryKey, ex);
-                            }
-                            document.Root.Add(element);
+                            document.Root.Elements().Where(item =>
+                                TranslationXmlDictionaryParser.GetEntryKey(item, defInjected)
+                                    .Equals(legacyKey, StringComparison.Ordinal)).Remove();
+                            fileChanged = true;
                         }
-                        element.Value = write.TranslatedText ?? string.Empty;
-                        changed[entryKey] = write;
+                        written.Remove(legacyKey);
                     }
+
+                    string value = write.TranslatedText ?? string.Empty;
+                    if (!elements.TryGetValue(entryKey, out XElement element))
+                    {
+                        try
+                        {
+                            XElement entry = TranslationXmlDictionaryParser.CreateOutputEntry(entryKey, value, defInjected);
+                            document.Root.Add(entry);
+                            elements[entryKey] = TranslationXmlDictionaryParser.GetEntryValueElement(entry, defInjected, out _);
+                        }
+                        catch (XmlException ex)
+                        {
+                            throw new InvalidDataException("Invalid translation entry key: " + entryKey, ex);
+                        }
+                        fileChanged = true;
+                    }
+                    else if (element.HasElements || !string.Equals(element.Value, value, StringComparison.Ordinal))
+                    {
+                        element.Value = value;
+                        fileChanged = true;
+                    }
+                    written[entryKey] = write;
+                }
+
+                cancellationToken.ThrowIfCancellationRequested();
+                if (fileChanged)
+                {
                     TranslationXmlAtomicFileStore.Save(fullPath, stream =>
                     {
                         XmlWriterSettings settings = new XmlWriterSettings
@@ -193,35 +288,108 @@ namespace AutoTranslator_Core.Workflow.Output
                         };
                         using (XmlWriter writer = XmlWriter.Create(stream, settings)) document.Save(writer);
                     });
-                    SaveProvenanceBatch(
-                        fileGroup.First().Candidate, targetLanguage, fullPath, document, changed);
                     XDocument verified = XDocument.Load(fullPath, LoadOptions.PreserveWhitespace);
-                    foreach (KeyValuePair<string, TranslationOutputWrite> pair in changed)
+                    Dictionary<string, XElement> actualByKey = IndexValueElements(verified.Root, defInjected);
+                    foreach (KeyValuePair<string, TranslationOutputWrite> pair in written)
                     {
-                        XElement actual = verified.Root?.Elements().FirstOrDefault(item =>
-                            string.Equals(item.Name.LocalName, pair.Key, StringComparison.Ordinal));
-                        if (actual == null || !string.Equals(
+                        if (!actualByKey.TryGetValue(pair.Key, out XElement actual) || !string.Equals(
                                 WorkflowIdentity.HashText(actual.Value),
                                 WorkflowIdentity.HashText(pair.Value.TranslatedText),
                                 StringComparison.Ordinal))
                             throw new InvalidDataException(
-                                "Translation output verification failed: " + fileGroup.Key + " / " + pair.Key);
+                                "Translation output verification failed: " + relativePath + " / " + pair.Key);
                     }
                 }
+                SaveProvenanceBatch(writes[0].Candidate, targetLanguage, fullPath, document, written, skipUnchanged);
             }
+        }
+
+        private static Dictionary<string, XElement> IndexValueElements(XElement root, bool defInjected)
+        {
+            var result = new Dictionary<string, XElement>(StringComparer.Ordinal);
+            if (root == null) return result;
+            foreach (XElement entry in root.Elements())
+            {
+                XElement value = TranslationXmlDictionaryParser.GetEntryValueElement(entry, defInjected, out string key);
+                if (!result.ContainsKey(key)) result.Add(key, value);
+            }
+            return result;
+        }
+
+        private static Dictionary<string, string> ResolveQuestOutputPaths(
+            List<List<TranslationOutputWrite>> files,
+            CancellationToken cancellationToken)
+        {
+            string[] keys = files.Where(file => QuestTranslationPath.IsQuestDefFile(file[0].Target.RelativePath))
+                .SelectMany(file => file)
+                .Select(write => write.Target.EntryKey)
+                .Where(key => !string.IsNullOrEmpty(key) && !QuestTranslationPath.HasSlateRefSuffix(key))
+                .Distinct(StringComparer.Ordinal)
+                .ToArray();
+            var paths = new Dictionary<string, string>(keys.Length, StringComparer.Ordinal);
+            if (keys.Length == 0) return paths;
+
+            void ResolvePaths(int start, int end)
+            {
+                for (int index = start; index < end; index++)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    string key = keys[index];
+                    paths.Add(key, AutoTranslatorScanner.GetQuestTranslationOutputPath(key));
+                }
+            }
+
+            if (UnityData.IsInMainThread)
+            {
+                ResolvePaths(0, keys.Length);
+                return paths;
+            }
+
+            // Large rebuild windows still resolve live Defs in short main-thread callbacks.
+            const int keysPerCallback = 500;
+            for (int offset = 0; offset < keys.Length; offset += keysPerCallback)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                int start = offset;
+                int end = Math.Min(start + keysPerCallback, keys.Length);
+                var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                using (cancellationToken.Register(() => completion.TrySetCanceled()))
+                {
+                    ATC_Dispatcher.RunOnMainThread(() =>
+                    {
+                        try
+                        {
+                            ResolvePaths(start, end);
+                            completion.TrySetResult(true);
+                        }
+                        catch (Exception ex) { completion.TrySetException(ex); }
+                    });
+                    completion.Task.GetAwaiter().GetResult();
+                }
+            }
+            return paths;
         }
 
         public void Delete(CandidateRecord candidate, string targetLanguage, TranslationWriteTarget target)
         {
             string fullPath = ResolveInsidePack(target.RelativePath);
-            lock (FileGate)
+            lock (TranslationXmlAtomicFileStore.GetFileLock(fullPath))
             {
                 if (!File.Exists(fullPath)) return;
                 XDocument document = XDocument.Load(fullPath, LoadOptions.PreserveWhitespace);
-                XElement element = document.Root?.Elements().FirstOrDefault(item =>
-                    string.Equals(item.Name.LocalName, target.EntryKey, StringComparison.Ordinal));
-                if (element == null) return;
-                element.Remove();
+                bool defInjected = TranslationXmlDictionaryParser.IsDefInjectedPath(target.RelativePath);
+                bool isQuestFile = QuestTranslationPath.IsQuestDefFile(target.RelativePath);
+                string key = isQuestFile ? QuestTranslationPath.LegacyKey(target.EntryKey) : target.EntryKey;
+                bool MatchesEntry(XElement item)
+                {
+                    string entryKey = TranslationXmlDictionaryParser.GetEntryKey(item, defInjected);
+                    return string.Equals(isQuestFile ? QuestTranslationPath.LegacyKey(entryKey) : entryKey,
+                        key, StringComparison.Ordinal);
+                }
+                IEnumerable<XElement> matching = document.Root?.Elements().Where(MatchesEntry);
+                List<XElement> entries = (isQuestFile ? matching : matching?.Take(1))?.ToList();
+                if (entries == null || entries.Count == 0) return;
+                entries.Remove();
                 if (document.Root == null || !document.Root.Elements().Any())
                 {
                     File.Delete(fullPath);
@@ -236,8 +404,7 @@ namespace AutoTranslator_Core.Workflow.Output
                 TranslationXmlAtomicFileStore.Save(fullPath, stream => document.Save(stream));
                 SaveProvenance(candidate, targetLanguage, fullPath, document, null, null, TranslationOrigin.None);
                 XDocument verified = XDocument.Load(fullPath, LoadOptions.PreserveWhitespace);
-                if (verified.Root?.Elements().Any(item =>
-                        string.Equals(item.Name.LocalName, target.EntryKey, StringComparison.Ordinal)) == true)
+                if (verified.Root?.Elements().Any(MatchesEntry) == true)
                     throw new InvalidDataException(
                         "Translation output deletion verification failed: " + target.RelativePath +
                         " / " + target.EntryKey);
@@ -253,11 +420,7 @@ namespace AutoTranslator_Core.Workflow.Output
             string changedValue,
             TranslationOrigin origin)
         {
-            Dictionary<string, string> values = document.Root?.Elements()
-                .Where(item => !item.HasElements)
-                .GroupBy(item => item.Name.LocalName, StringComparer.OrdinalIgnoreCase)
-                .ToDictionary(group => group.Key, group => group.Last().Value, StringComparer.OrdinalIgnoreCase) ??
-                new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            Dictionary<string, string> values = ReadOutputValues(document, fullPath);
             Dictionary<string, AutoTranslatorScanner.TranslationProvenanceEntry> sources =
                 new Dictionary<string, AutoTranslatorScanner.TranslationProvenanceEntry>(StringComparer.OrdinalIgnoreCase);
             if (!string.IsNullOrWhiteSpace(changedKey))
@@ -276,13 +439,10 @@ namespace AutoTranslator_Core.Workflow.Output
             string targetLanguage,
             string fullPath,
             XDocument document,
-            IDictionary<string, TranslationOutputWrite> changed)
+            IDictionary<string, TranslationOutputWrite> changed,
+            bool skipUnchanged)
         {
-            Dictionary<string, string> values = document.Root?.Elements()
-                .Where(item => !item.HasElements)
-                .GroupBy(item => item.Name.LocalName, StringComparer.OrdinalIgnoreCase)
-                .ToDictionary(group => group.Key, group => group.Last().Value, StringComparer.OrdinalIgnoreCase) ??
-                new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            Dictionary<string, string> values = ReadOutputValues(document, fullPath);
             Dictionary<string, AutoTranslatorScanner.TranslationProvenanceEntry> sources =
                 new Dictionary<string, AutoTranslatorScanner.TranslationProvenanceEntry>(
                     StringComparer.OrdinalIgnoreCase);
@@ -297,7 +457,15 @@ namespace AutoTranslator_Core.Workflow.Output
             }
             AutoTranslatorScanner.SaveProvenanceForFile(
                 Path.Combine(_packRoot, "Languages", targetLanguage),
-                representative.PackageId, fullPath, values, sources);
+                representative.PackageId, fullPath, values, sources, skipUnchanged);
+        }
+
+        private static Dictionary<string, string> ReadOutputValues(XDocument document, string path)
+        {
+            return TranslationXmlDictionaryParser.ReadFlatEntries(
+                    document.Root, TranslationXmlDictionaryParser.IsDefInjectedPath(path))
+                .GroupBy(entry => entry.Key, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(group => group.Key, group => group.Last().Value, StringComparer.OrdinalIgnoreCase);
         }
 
         private static string ToProvenanceKind(TranslationOrigin origin)
@@ -312,7 +480,7 @@ namespace AutoTranslator_Core.Workflow.Output
             }
         }
 
-        private string ResolveInsidePack(string relativePath)
+        internal string ResolveInsidePack(string relativePath)
         {
             string full = Path.GetFullPath(Path.Combine(_packRoot, relativePath.Replace('/', Path.DirectorySeparatorChar)));
             string prefix = _packRoot.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
@@ -334,9 +502,9 @@ namespace AutoTranslator_Core.Workflow.Output
 
     public sealed class DllTranslationOutputStore : ITranslationOutputStore
     {
-        private static readonly object ManifestGate = new object();
         private readonly string _packRoot;
         private readonly string _relativeManifestPath = "HardcodedUiPatchPrototype.json";
+        private string ManifestPath => Path.Combine(_packRoot, _relativeManifestPath);
 
         public DllTranslationOutputStore(string generatedPackRoot)
         {
@@ -373,8 +541,8 @@ namespace AutoTranslator_Core.Workflow.Output
                 .Where(write => write?.Candidate != null)
                 .ToList();
             if (validWrites.Count == 0) return;
-            string path = Path.Combine(_packRoot, _relativeManifestPath);
-            lock (ManifestGate)
+            string path = ManifestPath;
+            lock (TranslationXmlAtomicFileStore.GetFileLock(path))
             {
                 HardcodedUiPatchManifest manifest = File.Exists(path)
                     ? JsonConvert.DeserializeObject<HardcodedUiPatchManifest>(File.ReadAllText(path)) ?? new HardcodedUiPatchManifest()
@@ -436,8 +604,8 @@ namespace AutoTranslator_Core.Workflow.Output
 
         public void Delete(CandidateRecord candidate, string targetLanguage, TranslationWriteTarget target)
         {
-            string path = Path.Combine(_packRoot, _relativeManifestPath);
-            lock (ManifestGate)
+            string path = ManifestPath;
+            lock (TranslationXmlAtomicFileStore.GetFileLock(path))
             {
                 if (!File.Exists(path)) return;
                 HardcodedUiPatchManifest manifest = JsonConvert.DeserializeObject<HardcodedUiPatchManifest>(File.ReadAllText(path));

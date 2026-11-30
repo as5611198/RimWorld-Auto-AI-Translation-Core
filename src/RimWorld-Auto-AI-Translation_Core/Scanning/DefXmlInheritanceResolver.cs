@@ -22,16 +22,35 @@ namespace AutoTranslator_Core
     {
         public sealed class Index
         {
-            private readonly Dictionary<string, XmlNode> _namedNodes =
-                new Dictionary<string, XmlNode>(StringComparer.OrdinalIgnoreCase);
+            private readonly Dictionary<string, SortedList<int, XmlNode>> _namedNodes;
+
+            public Index() : this(null) { }
+
+            internal Index(IEnumerable<string> duplicateListFields)
+            {
+                DuplicateListFields = duplicateListFields == null
+                    ? null
+                    : new HashSet<string>(duplicateListFields, StringComparer.Ordinal);
+                _namedNodes = new Dictionary<string, SortedList<int, XmlNode>>(
+                    DuplicateListFields != null ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase);
+            }
 
             public int Count => _namedNodes.Count;
+            internal ISet<string> DuplicateListFields { get; }
 
-            public void Add(XmlNode node)
+            public void Add(XmlNode node) => Add(node, 0);
+
+            internal void Add(XmlNode node, int loadOrder)
             {
-                string name = GetAttribute(node, "Name");
+                string name = GetAttribute(node, "Name").Trim();
                 if (string.IsNullOrWhiteSpace(name)) return;
-                _namedNodes[name.Trim()] = CloneIntoNewDocument(node);
+                if (!_namedNodes.TryGetValue(name, out var definitions))
+                {
+                    definitions = new SortedList<int, XmlNode>();
+                    _namedNodes.Add(name, definitions);
+                }
+                if (DuplicateListFields == null || !definitions.ContainsKey(loadOrder))
+                    definitions[loadOrder] = CloneIntoNewDocument(node);
             }
 
             public ResolvedDefXmlNode Resolve(
@@ -39,16 +58,32 @@ namespace AutoTranslator_Core
                 string sourceFile,
                 Action<string> warning = null)
             {
+                return Resolve(node, sourceFile, 0, warning);
+            }
+
+            internal ResolvedDefXmlNode Resolve(
+                XmlNode node, string sourceFile, int loadOrder, Action<string> warning)
+            {
                 return new ResolvedDefXmlNode
                 {
                     OriginalNode = node,
                     ResolvedNode = ResolveNode(
-                        node,
-                        _namedNodes,
-                        new HashSet<string>(StringComparer.OrdinalIgnoreCase),
-                        warning),
+                        node, this, loadOrder, new HashSet<XmlNode>(), warning) ?? CloneIntoNewDocument(node),
                     SourceFile = sourceFile ?? string.Empty
                 };
+            }
+
+            internal XmlNode FindParent(string name, int childLoadOrder, out int parentLoadOrder)
+            {
+                parentLoadOrder = childLoadOrder;
+                if (!_namedNodes.TryGetValue(name, out var definitions)) return null;
+                for (int i = definitions.Count - 1; i >= 0; i--)
+                {
+                    if (definitions.Keys[i] > childLoadOrder) continue;
+                    parentLoadOrder = definitions.Keys[i];
+                    return definitions.Values[i];
+                }
+                return null;
             }
         }
 
@@ -107,8 +142,9 @@ namespace AutoTranslator_Core
 
         private static XmlNode ResolveNode(
             XmlNode node,
-            Dictionary<string, XmlNode> namedNodes,
-            HashSet<string> resolvingNames,
+            Index index,
+            int loadOrder,
+            HashSet<XmlNode> resolvingNodes,
             Action<string> warning)
         {
             if (node == null) return null;
@@ -118,24 +154,25 @@ namespace AutoTranslator_Core
             if (string.IsNullOrWhiteSpace(parentName)) return CloneIntoNewDocument(node);
             parentName = parentName.Trim();
 
-            if (!namedNodes.TryGetValue(parentName, out XmlNode parent))
+            XmlNode parent = index.FindParent(parentName, loadOrder, out int parentLoadOrder);
+            if (parent == null)
             {
                 warning?.Invoke("Named XML parent was not found: " + parentName);
                 return CloneIntoNewDocument(node);
             }
 
-            if (!resolvingNames.Add(parentName))
+            if (!resolvingNodes.Add(parent))
             {
                 warning?.Invoke("Named XML inheritance cycle detected at: " + parentName);
-                return CloneIntoNewDocument(node);
+                return null;
             }
 
-            XmlNode resolvedParent = ResolveNode(parent, namedNodes, resolvingNames, warning);
-            resolvingNames.Remove(parentName);
-            return MergeNodes(resolvedParent, node);
+            XmlNode resolvedParent = ResolveNode(parent, index, parentLoadOrder, resolvingNodes, warning);
+            resolvingNodes.Remove(parent);
+            return resolvedParent == null ? null : MergeNodes(resolvedParent, node, index.DuplicateListFields);
         }
 
-        private static XmlNode MergeNodes(XmlNode parent, XmlNode child)
+        private static XmlNode MergeNodes(XmlNode parent, XmlNode child, ISet<string> duplicateListFields)
         {
             if (parent == null) return CloneIntoNewDocument(child);
             if (child == null) return CloneIntoNewDocument(parent);
@@ -143,42 +180,46 @@ namespace AutoTranslator_Core
 
             XmlNode merged = CloneIntoNewDocument(parent);
             XmlDocument owner = merged.OwnerDocument;
+            if (duplicateListFields != null) merged.Attributes?.RemoveAll();
             CopyAttributes(child, merged);
 
-            List<XmlNode> childElements = ElementChildren(child).ToList();
-            Dictionary<string, int> childOrdinals = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-            foreach (XmlNode childElement in childElements)
+            StringComparison comparison = duplicateListFields != null
+                ? StringComparison.Ordinal
+                : StringComparison.OrdinalIgnoreCase;
+            var childOrdinals = duplicateListFields == null
+                ? new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
+                : null;
+            foreach (XmlNode childElement in ElementChildren(child))
             {
-                int ordinal = 0;
-                childOrdinals.TryGetValue(childElement.Name, out ordinal);
-                childOrdinals[childElement.Name] = ordinal + 1;
-
-                List<XmlNode> matches = ElementChildren(merged)
-                    .Where(candidate => candidate.Name.Equals(childElement.Name, StringComparison.OrdinalIgnoreCase))
-                    .ToList();
-
-                XmlNode imported;
-                if (childElement.Name.Equals("li", StringComparison.OrdinalIgnoreCase))
+                if (childElement.Name.Equals("li", comparison) || duplicateListFields?.Contains(child.Name) == true)
                 {
-                    imported = owner.ImportNode(childElement, true);
-                    merged.AppendChild(imported);
+                    merged.AppendChild(owner.ImportNode(childElement, true));
                     continue;
                 }
 
-                if (ordinal < matches.Count)
+                int ordinal = 0;
+                if (childOrdinals != null)
                 {
-                    XmlNode existing = matches[ordinal];
-                    bool canMergeChildren = ElementChildren(existing).Any() && ElementChildren(childElement).Any();
-                    imported = canMergeChildren
-                        ? owner.ImportNode(MergeNodes(existing, childElement), true)
-                        : owner.ImportNode(childElement, true);
-                    merged.ReplaceChild(imported, existing);
+                    childOrdinals.TryGetValue(childElement.Name, out ordinal);
+                    childOrdinals[childElement.Name] = ordinal + 1;
                 }
-                else
+                XmlNode existing = ElementChildren(merged)
+                    .Where(candidate => candidate.Name.Equals(childElement.Name, comparison))
+                    .Skip(ordinal).FirstOrDefault();
+                if (existing == null)
                 {
-                    imported = owner.ImportNode(childElement, true);
-                    merged.AppendChild(imported);
+                    merged.AppendChild(owner.ImportNode(childElement, true));
+                    continue;
                 }
+                // An empty container retains its inherited children unless Inherit is disabled.
+                bool canMergeChildren = ElementChildren(existing).Any() &&
+                    (ElementChildren(childElement).Any() || (duplicateListFields != null &&
+                        !childElement.ChildNodes.Cast<XmlNode>().Any(node =>
+                            node.NodeType == XmlNodeType.Text || node.NodeType == XmlNodeType.CDATA)));
+                XmlNode replacement = canMergeChildren
+                    ? MergeNodes(existing, childElement, duplicateListFields)
+                    : childElement;
+                merged.ReplaceChild(owner.ImportNode(replacement, true), existing);
             }
 
             return merged;

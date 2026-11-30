@@ -95,9 +95,11 @@ namespace AutoTranslator_Core
             }
             TooltipHandler.TipRegion(scopeRect, ScopeName(_editing.ScopeModIdentity));
             y+=38f;
-            bool enabled=_editing.Enabled;
-            Widgets.CheckboxLabeled(new Rect(x,y,width,28f),T("启用此词条", "Enable this entry"),ref enabled);
-            _editing.Enabled=enabled; y+=34f;
+            string enableLabel = T("启用此词条", "Enable this entry");
+            Rect enableRect = new Rect(x, y, Mathf.Min(width, WorkflowUiStyle.ToggleButtonWidth(enableLabel)), 28f);
+            if (WorkflowUiStyle.ToggleButton(enableRect, enableLabel, _editing.Enabled))
+                _editing.Enabled = !_editing.Enabled;
+            y += 34f;
             if (WorkflowUiStyle.Button(new Rect(x,y,width,32f),T("保存", "Save"), WorkflowButtonStyle.Primary))
             {
                 try

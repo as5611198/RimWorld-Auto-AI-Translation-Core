@@ -143,8 +143,6 @@ namespace AutoTranslator_Core.LegacyInterception
             LoadIgnoredCache();
             LoadSourceOwners();
 
-            AutoTranslatorScanner.RequestKeyedMemoryDrop();
-
             Task.Run(() => BackgroundClassificationWorker());
             Task.Run(() => BackgroundTranslationWorker());
 

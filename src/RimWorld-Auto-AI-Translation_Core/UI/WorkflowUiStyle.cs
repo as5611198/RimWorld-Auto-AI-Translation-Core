@@ -12,7 +12,10 @@ namespace AutoTranslator_Core
         Link,
         Dropdown,
         Tab,
-        ActiveTab
+        ActiveTab,
+        Accent,
+        ToggleOn,
+        ToggleOff
     }
 
     internal static class WorkflowUiStyle
@@ -58,6 +61,21 @@ namespace AutoTranslator_Core
                 case WorkflowButtonStyle.Warning:
                     background = new Color(0.46f, 0.35f, 0.08f, 0.98f);
                     border = new Color(0.78f, 0.61f, 0.18f);
+                    text = Color.white;
+                    break;
+                case WorkflowButtonStyle.Accent:
+                    background = new Color(0.15f, 0.29f, 0.39f, 0.98f);
+                    border = new Color(0.43f, 0.65f, 0.78f);
+                    text = Color.white;
+                    break;
+                case WorkflowButtonStyle.ToggleOn:
+                    background = new Color(0.20f, 0.33f, 0.16f, 0.98f);
+                    border = GoodText;
+                    text = Color.white;
+                    break;
+                case WorkflowButtonStyle.ToggleOff:
+                    background = new Color(0.17f, 0.20f, 0.23f, 0.98f);
+                    border = new Color(0.43f, 0.48f, 0.52f);
                     text = Color.white;
                     break;
                 case WorkflowButtonStyle.Stop:
@@ -200,7 +218,10 @@ namespace AutoTranslator_Core
             bool enabled = true, GameFont font = GameFont.Small)
         {
             enabled &= GUI.enabled;
-            bool clicked = Button(rect, string.Empty, WorkflowButtonStyle.Quiet, enabled, font);
+            WorkflowButtonStyle style = !enabled
+                ? WorkflowButtonStyle.Quiet
+                : selected ? WorkflowButtonStyle.ToggleOn : WorkflowButtonStyle.ToggleOff;
+            bool clicked = Button(rect, string.Empty, style, enabled, font);
             Color previousColor = GUI.color;
             try
             {

@@ -36,7 +36,7 @@
   <ATC_UIManager_IgnoreEntryTip>この項目だけに適用されます。無視すると保存済みの翻訳が削除されます。もう一度クリックすると無視を解除します。</ATC_UIManager_IgnoreEntryTip>
   <ATC_UIManager_BlockMod>この Mod の画面翻訳をオフ</ATC_UIManager_BlockMod>
   <ATC_UIManager_ModBlocked>この Mod の画面翻訳はオフ</ATC_UIManager_ModBlocked>
-  <ATC_UIManager_BlockModTip>この Mod のボタン、メニュー、ツールチップを画面翻訳から除外します。オンに戻すと保存済みの訳が再表示され、記録済みの未翻訳テキストも翻訳されます。</ATC_UIManager_BlockModTip>
+  <ATC_UIManager_BlockModTip>この Mod のボタン、メニュー、ツールチップを画面翻訳から除外します。UI インターセプターが有効なときにこの設定をオンに戻すと、保存済みの訳が再表示されます。記録済みの未翻訳テキストを翻訳するには、新しいテキストの自動翻訳も有効にしてください。</ATC_UIManager_BlockModTip>
   <ATC_UIManager_Save>翻訳を保存</ATC_UIManager_Save>
   <ATC_UIManager_Reset>翻訳を削除</ATC_UIManager_Reset>
   <ATC_UIManager_Saved>UI翻訳を保存して更新しました。</ATC_UIManager_Saved>

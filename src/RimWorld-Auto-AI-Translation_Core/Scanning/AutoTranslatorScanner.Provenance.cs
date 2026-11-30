@@ -52,7 +52,7 @@ namespace AutoTranslator_Core
 
         private static readonly object ProvenanceIndexCacheGate = new object();
         private static readonly Dictionary<string, ProvenanceIndexCacheEntry> ProvenanceIndexCache =
-            new Dictionary<string, ProvenanceIndexCacheEntry>(StringComparer.OrdinalIgnoreCase);
+            new Dictionary<string, ProvenanceIndexCacheEntry>(Workflow.WorkflowPath.Comparer);
         private const int MaximumProvenanceIndexCacheEntries = 64;
 
         internal sealed class UploadLabelValidationSummary
@@ -107,13 +107,17 @@ namespace AutoTranslator_Core
             string key,
             string value)
         {
-            Dictionary<string, TranslationProvenanceEntry> index = LoadProvenanceIndex(languageRoot, packageId);
+            string path = GetProvenancePath(languageRoot, packageId);
             string entryId = BuildProvenanceEntryId(languageRoot, translationFile, key);
-            if (!string.IsNullOrEmpty(entryId) &&
-                index.TryGetValue(entryId, out TranslationProvenanceEntry entry) &&
-                HashMatches(entry, value))
+            if (!string.IsNullOrEmpty(path) && !string.IsNullOrEmpty(entryId))
             {
-                return CloneProvenance(entry, value);
+                lock (TranslationXmlAtomicFileStore.GetFileLock(path))
+                {
+                    Dictionary<string, TranslationProvenanceEntry> index = LoadProvenanceIndex(path);
+                    if (index.TryGetValue(entryId, out TranslationProvenanceEntry entry) &&
+                        HashMatches(entry, value))
+                        return CloneProvenance(entry, value);
+                }
             }
 
             return CreateProvenance(ProvenanceKindUnknownLegacy, packageId, "", translationFile, "", value);
@@ -153,7 +157,8 @@ namespace AutoTranslator_Core
             string packageId,
             string translationFile,
             IDictionary<string, string> savedData,
-            IDictionary<string, TranslationProvenanceEntry> sourcesByKey)
+            IDictionary<string, TranslationProvenanceEntry> sourcesByKey,
+            bool skipUnchanged = false)
         {
             if (string.IsNullOrWhiteSpace(languageRoot) ||
                 string.IsNullOrWhiteSpace(packageId) ||
@@ -165,44 +170,61 @@ namespace AutoTranslator_Core
 
             try
             {
-                Dictionary<string, TranslationProvenanceEntry> index = LoadProvenanceIndex(languageRoot, packageId);
+                string path = GetProvenancePath(languageRoot, packageId);
                 string relativePath = GetRelativeTranslationPath(languageRoot, translationFile);
                 if (string.IsNullOrEmpty(relativePath)) return false;
 
-                string prefix = relativePath + "|";
-                HashSet<string> savedKeys = new HashSet<string>(savedData.Keys.Where(k => !string.IsNullOrWhiteSpace(k)), StringComparer.OrdinalIgnoreCase);
-                foreach (string staleEntryId in index.Keys
-                    .Where(id => id != null && id.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
-                    .ToList())
+                lock (TranslationXmlAtomicFileStore.GetFileLock(path))
                 {
-                    string staleKey = staleEntryId.Substring(prefix.Length);
-                    if (!savedKeys.Contains(staleKey)) index.Remove(staleEntryId);
+                    Dictionary<string, TranslationProvenanceEntry> index = LoadProvenanceIndex(path);
+                    try
+                    {
+                        string prefix = relativePath + "|";
+                        bool changed = false;
+                        var savedKeys = new HashSet<string>(
+                            savedData.Keys.Where(key => !string.IsNullOrWhiteSpace(key)),
+                            StringComparer.OrdinalIgnoreCase);
+                        foreach (string staleEntryId in index.Keys
+                            .Where(id => id != null && id.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                            .ToList())
+                        {
+                            if (savedKeys.Contains(staleEntryId.Substring(prefix.Length))) continue;
+                            index.Remove(staleEntryId);
+                            changed = true;
+                        }
+
+                        foreach (KeyValuePair<string, string> pair in savedData)
+                        {
+                            if (string.IsNullOrWhiteSpace(pair.Key)) continue;
+                            string entryId = prefix + pair.Key;
+                            index.TryGetValue(entryId, out TranslationProvenanceEntry existing);
+                            TranslationProvenanceEntry source = null;
+                            sourcesByKey?.TryGetValue(pair.Key, out source);
+                            if (source != null)
+                            {
+                                if (skipUnchanged && HasSameProvenance(existing, source, pair.Value)) continue;
+                                index[entryId] = CloneProvenance(source, pair.Value);
+                                changed = true;
+                            }
+                            else if (!HashMatches(existing, pair.Value))
+                            {
+                                index[entryId] = CreateProvenance(
+                                    ProvenanceKindUnknownLegacy, packageId, "", translationFile, "", pair.Value);
+                                changed = true;
+                            }
+                        }
+
+                        if (!skipUnchanged || changed)
+                            SaveProvenanceIndex(path, languageRoot, packageId, index);
+                        return true;
+                    }
+                    catch
+                    {
+                        // A failed save must not leave the shared cache ahead of the file.
+                        lock (ProvenanceIndexCacheGate) ProvenanceIndexCache.Remove(path);
+                        throw;
+                    }
                 }
-
-                foreach (KeyValuePair<string, string> pair in savedData)
-                {
-                    if (string.IsNullOrWhiteSpace(pair.Key)) continue;
-
-                    string entryId = relativePath + "|" + pair.Key;
-                    TranslationProvenanceEntry source = null;
-                    if (sourcesByKey != null)
-                    {
-                        sourcesByKey.TryGetValue(pair.Key, out source);
-                    }
-
-                    if (source != null)
-                    {
-                        index[entryId] = CloneProvenance(source, pair.Value);
-                    }
-                    else if (!index.TryGetValue(entryId, out TranslationProvenanceEntry existing) ||
-                             !HashMatches(existing, pair.Value))
-                    {
-                        index[entryId] = CreateProvenance(ProvenanceKindUnknownLegacy, packageId, "", translationFile, "", pair.Value);
-                    }
-                }
-
-                SaveProvenanceIndex(languageRoot, packageId, index);
-                return true;
             }
             catch (Exception ex)
             {
@@ -211,6 +233,18 @@ namespace AutoTranslator_Core
             }
         }
 
+        private static bool HasSameProvenance(
+            TranslationProvenanceEntry existing, TranslationProvenanceEntry expected, string value)
+        {
+            return existing != null &&
+                   existing.SourceKind == expected.SourceKind &&
+                   existing.SourcePackageId == expected.SourcePackageId &&
+                   existing.SourceModName == expected.SourceModName &&
+                   existing.SourceFile == expected.SourceFile &&
+                   existing.SourceLanguage == expected.SourceLanguage &&
+                   existing.PreviousSourceKind == expected.PreviousSourceKind &&
+                   HashMatches(existing, value);
+        }
 
 
         internal static void DeletePreparedUploadSourceFolder(string originalSourceFolder, string preparedSourceFolder)
@@ -232,11 +266,10 @@ namespace AutoTranslator_Core
 
 
 
-        private static Dictionary<string, TranslationProvenanceEntry> LoadProvenanceIndex(string languageRoot, string packageId)
+        private static Dictionary<string, TranslationProvenanceEntry> LoadProvenanceIndex(string path)
         {
             Dictionary<string, TranslationProvenanceEntry> empty =
                 new Dictionary<string, TranslationProvenanceEntry>(StringComparer.OrdinalIgnoreCase);
-            string path = GetProvenancePath(languageRoot, packageId);
             if (string.IsNullOrEmpty(path) || !File.Exists(path)) return empty;
 
             GetProvenanceFileStamp(path, out long lastWriteUtcTicks, out long length);
@@ -271,11 +304,9 @@ namespace AutoTranslator_Core
             }
         }
 
-        private static void SaveProvenanceIndex(string languageRoot, string packageId, Dictionary<string, TranslationProvenanceEntry> entries)
+        private static void SaveProvenanceIndex(
+            string path, string languageRoot, string packageId, Dictionary<string, TranslationProvenanceEntry> entries)
         {
-            string path = GetProvenancePath(languageRoot, packageId);
-            if (string.IsNullOrEmpty(path)) return;
-
             Directory.CreateDirectory(Path.GetDirectoryName(path));
             TranslationProvenanceFile data = new TranslationProvenanceFile
             {
@@ -339,7 +370,8 @@ namespace AutoTranslator_Core
         private static string GetProvenancePath(string languageRoot, string packageId)
         {
             if (string.IsNullOrWhiteSpace(languageRoot) || string.IsNullOrWhiteSpace(packageId)) return null;
-            return Path.Combine(languageRoot, "ATC_Provenance", packageId.Replace(".", "_").ToLowerInvariant() + ".json");
+            return Path.GetFullPath(Path.Combine(
+                languageRoot, "ATC_Provenance", packageId.Replace(".", "_").ToLowerInvariant() + ".json"));
         }
 
         private static string BuildProvenanceEntryId(string languageRoot, string translationFile, string key)

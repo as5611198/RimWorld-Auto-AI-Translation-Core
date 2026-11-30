@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LanguageData>
-  <ATC_ModTitle>AI Intelligent Translation Network (AI Translation Network) V4.6 INTERNAL BETA</ATC_ModTitle>
+  <ATC_ModTitle>AI Intelligent Translation Network (AI Translation Network) 4.6</ATC_ModTitle>
   <ATC_TargetLang>Target Language</ATC_TargetLang>
   <ATC_Lang_Traditional>Traditional Chinese</ATC_Lang_Traditional>
   <ATC_Lang_Simplified>Simplified Chinese</ATC_Lang_Simplified>
@@ -104,7 +104,6 @@
   <ATC_StartFullScan>Start Full Scan</ATC_StartFullScan>
   <ATC_EmptyConfigWarning>Please configure at least one valid API profile!</ATC_EmptyConfigWarning>
   <ATC_MaxThreads>Max Threads</ATC_MaxThreads>
-  <ATC_MaxThreadsTip>Highly recommended: Number of active interfaces x 3</ATC_MaxThreadsTip>
   <ATC_Log_ApiRecovered>[API] Reconnection successful! The production line resumes high-speed operation.</ATC_Log_ApiRecovered>
   <ATC_Log_ApiRetry>[API] Server busy or timeout. Retrying in {0} seconds...</ATC_Log_ApiRetry>
   <ATC_Log_ApiFallback>[API] This translation batch returned no usable result; recording the cause.</ATC_Log_ApiFallback>

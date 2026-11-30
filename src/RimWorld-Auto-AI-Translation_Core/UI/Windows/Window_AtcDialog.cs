@@ -59,7 +59,7 @@ namespace AutoTranslator_Core
             Widgets.DrawBoxSolid(titleRect, WorkflowUiStyle.Header);
             Widgets.DrawBoxSolid(
                 new Rect(titleRect.x, titleRect.y, 4f, titleRect.height),
-                _buttonADestructive ? WorkflowUiStyle.ErrorText : WorkflowUiStyle.GoodText);
+                _buttonADestructive || _buttonBDestructive ? WorkflowUiStyle.ErrorText : WorkflowUiStyle.GoodText);
             WorkflowUiStyle.DrawBorder(titleRect, new Color(0.31f, 0.35f, 0.38f));
 
             Text.Font = GameFont.Medium;
@@ -87,24 +87,29 @@ namespace AutoTranslator_Core
 
         private void DrawButtons(Rect inRect)
         {
-            const float buttonWidth = 180f;
             const float buttonHeight = 38f;
+            const float buttonGap = 8f;
             float y = inRect.height - buttonHeight;
             bool hasA = !string.IsNullOrWhiteSpace(_buttonAText);
             bool hasB = !string.IsNullOrWhiteSpace(_buttonBText);
+            float maxButtonWidth = hasA && hasB ? (inRect.width - buttonGap) / 2f : inRect.width;
+            float buttonAWidth = Mathf.Min(maxButtonWidth, WorkflowUiStyle.ButtonWidth(_buttonAText));
+            float buttonBWidth = Mathf.Min(maxButtonWidth, WorkflowUiStyle.ButtonWidth(_buttonBText));
 
             if (!hasA && !hasB)
             {
-                Rect closeRect = new Rect(inRect.width - buttonWidth, y, buttonWidth, buttonHeight);
-                if (WorkflowUiStyle.Button(closeRect,
-                        AutoTranslatorMod.WfText("关闭", "Close"), WorkflowButtonStyle.Quiet))
+                string closeLabel = AutoTranslatorMod.WfText("关闭", "Close");
+                float closeWidth = Mathf.Min(inRect.width, WorkflowUiStyle.ButtonWidth(closeLabel));
+                Rect closeRect = new Rect(inRect.width - closeWidth, y, closeWidth, buttonHeight);
+                if (WorkflowUiStyle.Button(closeRect, closeLabel, WorkflowButtonStyle.Quiet))
                     Close();
                 return;
             }
 
             if (hasB)
             {
-                Rect buttonBRect = new Rect(0f, y, buttonWidth, buttonHeight);
+                Rect buttonBRect = new Rect(inRect.width - (hasA ? buttonAWidth + buttonGap : 0f) - buttonBWidth,
+                    y, buttonBWidth, buttonHeight);
                 WorkflowButtonStyle style = _buttonBDestructive
                     ? WorkflowButtonStyle.Stop
                     : WorkflowButtonStyle.Quiet;
@@ -117,7 +122,7 @@ namespace AutoTranslator_Core
 
             if (hasA)
             {
-                Rect buttonARect = new Rect(inRect.width - buttonWidth, y, buttonWidth, buttonHeight);
+                Rect buttonARect = new Rect(inRect.width - buttonAWidth, y, buttonAWidth, buttonHeight);
                 WorkflowButtonStyle style = _buttonADestructive
                     ? WorkflowButtonStyle.Stop
                     : WorkflowButtonStyle.Primary;

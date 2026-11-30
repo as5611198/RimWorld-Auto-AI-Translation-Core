@@ -27,14 +27,18 @@ namespace AutoTranslator_Core
     // EN: This class manages the main workflow and state for AutoTranslatorSettings.
     public class AutoTranslatorSettings : ModSettings
     {
+        internal const int DefaultAnalysisBaseConcurrency = 6;
+        internal const int MaxAnalysisBaseConcurrency = 8;
+        internal const int MaxAiRequestConcurrency = 30;
+
         public static int GetDefaultDllAnalysisMaxConcurrency()
         {
-            return Math.Min(5, Math.Max(1, Environment.ProcessorCount - 4));
+            return DefaultAnalysisBaseConcurrency;
         }
 
         public int GetResolvedDllAnalysisMaxConcurrency()
         {
-            return Math.Max(1, Math.Min(8, DllAnalysisMaxConcurrency));
+            return Math.Max(1, Math.Min(MaxAnalysisBaseConcurrency, DllAnalysisMaxConcurrency));
         }
 
         // 這個欄位保存 目標語言 的執行狀態或快取資料。
@@ -53,10 +57,9 @@ namespace AutoTranslator_Core
         // 這個欄位保存 MaxThreads 的執行狀態或快取資料。
         // EN: This field stores max threads runtime state or cached data.
         public int MaxThreads = 3;
-        // This is the number of Mods whose DLL analysis pipelines may overlap. DLLs
-        // within one Mod and runtime Harmony scanning remain serial. It must not share
-        // the API request limit above.
-        public int DllAnalysisMaxConcurrency = GetDefaultDllAnalysisMaxConcurrency();
+        // Base worker count before the batch size adds more DLL analysis workers.
+        // Retain the existing setting name for saved preferences.
+        public int DllAnalysisMaxConcurrency = DefaultAnalysisBaseConcurrency;
         public bool EnableTranslationPolicyAgent = false;
         public AtcLogLevel LogLevel = AtcLogLevel.Info;
         // Legacy serialization bridge. New code must use LogLevel.
@@ -133,6 +136,12 @@ namespace AutoTranslator_Core
         // EN: This field stores error scroll pos runtime state or cached data.
         public static Vector2 errorScrollPos = Vector2.zero;
         public static List<string> ErrorLogs = new List<string>();
+        private static volatile int _warningLogRevision;
+        private static volatile int _errorLogRevision;
+        private static volatile int _savedResultLogRevision;
+
+        internal static (int Warnings, int Errors, int SavedResults) WorkbenchLogRevisions =>
+            (_warningLogRevision, _errorLogRevision, _savedResultLogRevision);
 
         public static readonly object logLock = new object();
         private static readonly TranslationErrorAggregationTracker ErrorAggregationTracker =
@@ -257,12 +266,12 @@ namespace AutoTranslator_Core
         public bool EnableUIInterceptor = false;
         // Retain the selected mode; temporary DLL UI capture ends on a mode switch.
         public bool UseLegacyUIInterception = true;
-        public bool EnableLegacyUIInterceptor = true;
+        public bool EnableLegacyUIInterceptor = false;
         // UI interception is a temporary discovery probe. 0 means no automatic shutdown.
         public int UIInterceptorAutoDisableMinutes = 5;
         // 這個欄位保存 EnableUINew翻譯 的執行狀態或快取資料。
         // EN: This field stores enable UI new translation runtime state or cached data.
-        public bool EnableUINewTranslation = true;
+        public bool EnableUINewTranslation = false;
         // Apply saved DLL translations by default when DLL analysis mode is selected.
         public bool EnableHardcodedUiPrototype = true;
         // 這個欄位保存 EnableUIErrorLogInterception 的執行狀態或快取資料。
@@ -275,6 +284,7 @@ namespace AutoTranslator_Core
         // EN: This field stores translate workbench mod names runtime state or cached data.
         public bool TranslateWorkbenchModNames = false;
         public bool ShowWorldMainButton = true;
+        public bool EnableOneClickAiReview = false;
 
         // 這個欄位保存 TotalCharCount 的執行狀態或快取資料。
         // EN: This field stores total char count runtime state or cached data.
@@ -336,10 +346,6 @@ namespace AutoTranslator_Core
         // 這個欄位保存 雲端Batch上傳Log 的執行狀態或快取資料。
         // EN: This field stores cloud batch upload log runtime state or cached data.
         public string CloudBatchUploadLog = "";
-        // 這個欄位保存 雲端目標語言 的執行狀態或快取資料。
-        // EN: This field stores cloud target language runtime state or cached data.
-        public TargetLanguage CloudTargetLang = TargetLanguage.Traditional;
-
         [NonSerialized] public static Dictionary<string, CloudModRecord> SelectedCloudVersion = new Dictionary<string, CloudModRecord>(StringComparer.OrdinalIgnoreCase);
 
         // 這個欄位保存 自動翻譯OnUpdate 的執行狀態或快取資料。
@@ -538,6 +544,11 @@ namespace AutoTranslator_Core
         // EN: This method handles add log.
         public static void AddLog(string msg)
         {
+            AddLog(msg, resultSaved: false);
+        }
+
+        internal static void AddLog(string msg, bool resultSaved)
+        {
             if (AutoTranslatorMod.Settings != null &&
                 AutoTranslatorMod.Settings.LogLevel < AtcLogLevel.Info)
                 return;
@@ -548,6 +559,7 @@ namespace AutoTranslator_Core
                 RuntimeLogs.Add(line);
                 if (RuntimeLogs.Count > 500) RuntimeLogs.RemoveAt(0);
                 WriteLogToFile(line);
+                if (resultSaved) _savedResultLogRevision++;
             }
         }
 
@@ -563,6 +575,7 @@ namespace AutoTranslator_Core
                 if (ErrorLogs.Count > 100) ErrorLogs.RemoveAt(0);
                 errorScrollPos.y = 99999f;
                 WriteLogToFile("[ERROR] " + line);
+                _errorLogRevision++;
             }
 
             Verse.Log.Error("[AutoTranslationCore] " + (msg ?? string.Empty));
@@ -588,6 +601,7 @@ namespace AutoTranslator_Core
                 if (WarningLogs.Count > 200) WarningLogs.RemoveAt(0);
                 warningScrollPos.y = 99999f;
                 WriteLogToFile("[WARNING] " + line);
+                _warningLogRevision++;
             }
         }
 
@@ -705,6 +719,7 @@ namespace AutoTranslator_Core
                     (string.IsNullOrWhiteSpace(developerDetail)
                         ? userMessage
                         : developerDetail));
+                _errorLogRevision++;
             }
 
             if (aggregate.IsFirstOccurrence)
@@ -808,7 +823,7 @@ namespace AutoTranslator_Core
             {
                 string path = Path.Combine(AutoTranslatorScanner.GetLocalPackPath(), "AutoTranslation_Log.txt");
                 Directory.CreateDirectory(Path.GetDirectoryName(path));
-                File.WriteAllText(path, $"=== Auto Translation Core V4.9 Ultimate [{DateTime.Now:yyyy-MM-dd HH:mm:ss}] ===\n\n");
+                File.WriteAllText(path, $"=== Auto Translation Core {AutoTranslatorMod.BuildVersion} [{DateTime.Now:yyyy-MM-dd HH:mm:ss}] ===\n\n");
             }
             catch { }
         }
@@ -863,23 +878,33 @@ namespace AutoTranslator_Core
             Scribe_Values.Look(ref OnlyScanActiveMods, "OnlyScanActiveMods", true);
             Scribe_Values.Look(ref EnableUIInterceptor, "EnableUIInterceptor", false);
             Scribe_Values.Look(ref UseLegacyUIInterception, "UseLegacyUIInterception", true);
-            Scribe_Values.Look(ref EnableLegacyUIInterceptor, "EnableLegacyUIInterceptor", true);
+            // Save explicit values for older builds that defaulted both switches to true.
+            Scribe_Values.Look(ref EnableLegacyUIInterceptor, "EnableLegacyUIInterceptor", false, true);
+            Scribe_Values.Look(ref EnableUINewTranslation, "EnableUINewTranslation", false, true);
+            // A saved true from an older build may have come from its defaults.
+            bool legacyUiOptInDefaultsApplied = true;
+            Scribe_Values.Look(ref legacyUiOptInDefaultsApplied, "LegacyUIOptInDefaultsApplied", false);
+            if (Scribe.mode == LoadSaveMode.LoadingVars && !legacyUiOptInDefaultsApplied)
+            {
+                EnableLegacyUIInterceptor = false;
+                EnableUINewTranslation = false;
+            }
             Scribe_Values.Look(ref UIInterceptorAutoDisableMinutes, "UIInterceptorAutoDisableMinutes", 5);
             if (UIInterceptorAutoDisableMinutes < 0) UIInterceptorAutoDisableMinutes = 5;
             else if (UIInterceptorAutoDisableMinutes == 1) UIInterceptorAutoDisableMinutes = 2;
             else if (UIInterceptorAutoDisableMinutes > 30) UIInterceptorAutoDisableMinutes = 30;
-            Scribe_Values.Look(ref EnableUINewTranslation, "EnableUINewTranslation", true);
             Scribe_Values.Look(ref EnableHardcodedUiPrototype, "EnableHardcodedUiPrototype", true);
             Scribe_Values.Look(ref EnableUIErrorLogInterception, "EnableUIErrorLogInterception", false);
             Scribe_Values.Look(ref TranslateWorkbenchModNames, "TranslateWorkbenchModNames", false);
             Scribe_Values.Look(ref ShowWorldMainButton, "ShowWorldMainButton", true);
+            Scribe_Values.Look(ref EnableOneClickAiReview, "EnableOneClickAiReview", false);
             Scribe_Values.Look(ref MaxThreads, "MaxThreads", 3);
             Scribe_Values.Look(
                 ref DllAnalysisMaxConcurrency,
                 "DllAnalysisMaxConcurrency",
-                GetDefaultDllAnalysisMaxConcurrency());
+                DefaultAnalysisBaseConcurrency);
             if (Scribe.mode == LoadSaveMode.LoadingVars)
-                DllAnalysisMaxConcurrency = Math.Max(1, Math.Min(8, DllAnalysisMaxConcurrency));
+                DllAnalysisMaxConcurrency = GetResolvedDllAnalysisMaxConcurrency();
             Scribe_Values.Look(ref EnableTranslationPolicyAgent, "EnableTranslationPolicyAgent", false);
             // V4 has independent AI review and explicit Mod scope. Older persisted values must
             // never silently reactivate the retired Agent prediction path.
@@ -970,7 +995,12 @@ namespace AutoTranslator_Core
             Scribe_Values.Look(ref CloudAdminToken, "CloudAdminToken", "");
             Scribe_Values.Look(ref CloudUploadType, "CloudUploadType", "AI_Auto");
             Scribe_Values.Look(ref CloudBatchUploadLog, "CloudBatchUploadLog", "");
-            Scribe_Values.Look(ref CloudTargetLang, "CloudTargetLang", TargetLanguage.Traditional, true);
+            if (Scribe.mode == LoadSaveMode.Saving)
+            {
+                // Keep older versions' cloud language in sync when reading a newly saved config.
+                TargetLanguage legacyCloudTarget = TargetLang;
+                Scribe_Values.Look(ref legacyCloudTarget, "CloudTargetLang", TargetLanguage.Traditional, true);
+            }
 
             Scribe_Values.Look(ref HasAcceptedExportEula, "HasAcceptedExportEula", false);
             Scribe_Values.Look(ref EulaAcceptedTimestamp, "EulaAcceptedTimestamp", "");

@@ -72,7 +72,9 @@ namespace AutoTranslator_Core.Workflow
         {
             return JsonConvert.SerializeObject(new[]
             {
-                Path.GetFullPath(file).Replace('\\', '/').ToLowerInvariant(), key ?? string.Empty, hash ?? string.Empty
+                Path.GetFullPath(file).Replace('\\', '/').ToLowerInvariant(),
+                QuestTranslationPath.LogicalFileKey(file, key) ?? string.Empty,
+                hash ?? string.Empty
             });
         }
     }

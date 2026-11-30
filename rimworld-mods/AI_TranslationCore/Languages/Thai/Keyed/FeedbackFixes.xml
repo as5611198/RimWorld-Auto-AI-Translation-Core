@@ -36,7 +36,7 @@
   <ATC_UIManager_IgnoreEntryTip>มีผลเฉพาะข้อความนี้ การเพิกเฉยจะลบคำแปลที่บันทึกไว้ คลิกอีกครั้งเพื่อยกเลิก</ATC_UIManager_IgnoreEntryTip>
   <ATC_UIManager_BlockMod>ปิดคำแปลหน้าจอของม็อดนี้</ATC_UIManager_BlockMod>
   <ATC_UIManager_ModBlocked>ปิดคำแปลหน้าจอของม็อดนี้แล้ว</ATC_UIManager_ModBlocked>
-  <ATC_UIManager_BlockModTip>ข้ามการแปลปุ่ม เมนู และคำแนะนำของม็อดนี้ เมื่อเปิดอีกครั้งจะแสดงคำแปลที่บันทึกไว้และแปลข้อความที่บันทึกไว้แต่ยังไม่ได้แปล</ATC_UIManager_BlockModTip>
+  <ATC_UIManager_BlockModTip>ข้ามการแปลปุ่ม เมนู และคำแนะนำของม็อดนี้ หากเปิดตัวดักข้อความหน้าจออยู่ การเปิดตัวเลือกนี้อีกครั้งจะแสดงคำแปลที่บันทึกไว้ ข้อความที่บันทึกแต่ยังไม่ได้แปลจะได้รับการแปลเมื่อเปิดการแปลข้อความใหม่อัตโนมัติด้วย</ATC_UIManager_BlockModTip>
   <ATC_UIManager_Save>บันทึกคำแปล</ATC_UIManager_Save>
   <ATC_UIManager_Reset>ลบคำแปล</ATC_UIManager_Reset>
   <ATC_UIManager_Saved>บันทึกและรีเฟรชคำแปล UI แล้ว</ATC_UIManager_Saved>

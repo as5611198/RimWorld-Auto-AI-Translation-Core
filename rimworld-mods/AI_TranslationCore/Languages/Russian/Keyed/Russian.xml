@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LanguageData>
-  <ATC_ModTitle>Інтелектуальна мережа перекладу на основі штучного інтелекту (AI Translation Network) V4.6 INTERNAL BETA</ATC_ModTitle>
+  <ATC_ModTitle>Інтелектуальна мережа перекладу на основі штучного інтелекту (AI Translation Network) 4.6</ATC_ModTitle>
   <ATC_TargetLang>Мова перекладу</ATC_TargetLang>
   <ATC_Lang_Traditional>Традиционный китайский (Traditional Chinese)</ATC_Lang_Traditional>
   <ATC_Lang_Simplified>Упрощенный китайский (Simplified Chinese)</ATC_Lang_Simplified>
@@ -93,7 +93,6 @@
   <ATC_StartFullScan>Перевести все моды</ATC_StartFullScan>
   <ATC_EmptyConfigWarning>Пожалуйста, настройте хотя бы один валидный профиль API!</ATC_EmptyConfigWarning>
   <ATC_MaxThreads>Количество потоков (Max Threads)</ATC_MaxThreads>
-  <ATC_MaxThreadsTip>Рекомендуется: Кол-во активных интерфейсов x 3</ATC_MaxThreadsTip>
   <ATC_Log_ApiRecovered>[API] Связь восстановлена! Конвейер запущен на высокой скорости.</ATC_Log_ApiRecovered>
   <ATC_Log_ApiRetry>[API] Сервер занят или истекло время ожидания. Повтор через {0} сек...</ATC_Log_ApiRetry>
   <ATC_Log_ApiFallback>[API] Пакетный перевод провалился! Переход в «режим дуэли» для построчного перевода...</ATC_Log_ApiFallback>

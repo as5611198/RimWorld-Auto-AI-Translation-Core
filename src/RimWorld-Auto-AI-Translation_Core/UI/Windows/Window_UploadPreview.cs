@@ -244,18 +244,24 @@ namespace AutoTranslator_Core
 
 
                 float btnY = inRect.height - 35f;
-
-
-                if (WorkflowUiStyle.Button(new Rect(0, btnY, 130f, 35f),
-                        "ATC_Btn_Cancel".Translate(), WorkflowButtonStyle.Quiet, !_isSavingChanges))
+                string uploadLabel = AutoTranslatorMod.WfText("确认上传", "Upload");
+                string cancelLabel = "ATC_Btn_Cancel".Translate();
+                string editLabel = _isEditable ? AutoTranslatorMod.WfText("结束编辑", "Finish editing")
+                    : AutoTranslatorMod.WfText("编辑译文", "Edit translations");
+                float uploadWidth = WorkflowUiStyle.ButtonWidth(uploadLabel);
+                float cancelWidth = WorkflowUiStyle.ButtonWidth(cancelLabel);
+                Rect uploadRect = new Rect(inRect.width - uploadWidth, btnY, uploadWidth, 35f);
+                Rect cancelRect = new Rect(uploadRect.x - cancelWidth - 8f, btnY, cancelWidth, 35f);
+                Rect editRect = new Rect(0f, btnY, WorkflowUiStyle.ButtonWidth(editLabel), 35f);
+                if (WorkflowUiStyle.Button(cancelRect, cancelLabel, WorkflowButtonStyle.Quiet, !_isSavingChanges))
                 {
                     this.Close();
                 }
 
 
                 if (WorkflowUiStyle.Button(
-                        new Rect(145f, btnY, 150f, 35f),
-                        _isEditable ? "✍️ " + "ATC_Upload_EditingMode".Translate() : "⚙️ " + "ATC_Upload_UnlockEdit".Translate(),
+                        editRect,
+                        editLabel,
                         _isEditable ? WorkflowButtonStyle.ActiveTab : WorkflowButtonStyle.Quiet,
                         !_isSavingChanges))
                 {
@@ -266,23 +272,20 @@ namespace AutoTranslator_Core
                 bool isAdmin = !string.IsNullOrEmpty(AutoTranslatorMod.Settings.CloudAdminToken);
                 bool hasValidLog = !string.IsNullOrWhiteSpace(_updateLogText) && _updateLogText.Trim().Length >= 5;
                 bool canUpload = (isAdmin || hasValidLog) && !_isSavingChanges &&
-                    (_uploadType != "Manual" || canLabelManual);
+                    (_uploadType != "Manual" || canLabelManual) && !AutoTranslatorSettings.IsRunning;
+                if (!canUpload && !_isSavingChanges)
+                    TooltipHandler.TipRegion(uploadRect, !isAdmin && !hasValidLog
+                        ? "ATC_Msg_UploadLogRequired".Translate().ToString()
+                        : _uploadType == "Manual" && !canLabelManual
+                            ? _uploadClassification?.ManualBlockedReason ?? _uploadClassificationError
+                            : AutoTranslatorMod.WfText("等当前任务结束后再上传。", "Wait for the current task to finish before uploading."));
 
                 if (WorkflowUiStyle.Button(
-                        new Rect(inRect.width - 180f, btnY, 180f, 35f),
-                        "🚀 " + "ATC_Upload_ConfirmUploadBtn".Translate(),
+                        uploadRect,
+                        uploadLabel,
                         WorkflowButtonStyle.Primary,
                         canUpload))
                 {
-                    if (_isSavingChanges) return;
-                    if (!canUpload)
-                    {
-
-                        Verse.Messages.Message("ATC_Msg_UploadLogRequired".Translate(), RimWorld.MessageTypeDefOf.RejectInput, false);
-                        return;
-                    }
-
-
                     SaveChangesThenUpload();
                 }
                 GUI.color = Color.white;

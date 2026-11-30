@@ -54,10 +54,23 @@ namespace AutoTranslator_Core.Workflow
 
         public static bool IsOfficialKeyedLocalization(CandidateRecord candidate)
         {
+            return HasCurrentXmlClassification(
+                candidate, WorkflowIdentity.OfficialKeyedReason, CandidateClassification.NeedsTranslation);
+        }
+
+        internal static bool IsSourceAlreadyTargetLanguage(CandidateRecord candidate)
+        {
+            return HasCurrentXmlClassification(
+                candidate, WorkflowIdentity.SourceAlreadyTargetLanguageReason, CandidateClassification.NoTranslationNeeded);
+        }
+
+        private static bool HasCurrentXmlClassification(
+            CandidateRecord candidate, string reason, CandidateClassification classification)
+        {
             return candidate != null && candidate.SourceDomain == CandidateSourceDomain.Xml &&
                 string.Equals(candidate.XmlAnalyzerVersion, WorkflowIdentity.XmlAnalyzerVersion, StringComparison.Ordinal) &&
-                string.Equals(candidate.XmlReasonCode, WorkflowIdentity.OfficialKeyedReason, StringComparison.Ordinal) &&
-                Get(candidate.ClassificationFlags, ClassificationLayer.Xml) == CandidateClassification.NeedsTranslation;
+                string.Equals(candidate.XmlReasonCode, reason, StringComparison.Ordinal) &&
+                Get(candidate.ClassificationFlags, ClassificationLayer.Xml) == classification;
         }
 
         public static ClassificationLayer? GetEffectiveLayer(byte flags)
@@ -91,10 +104,9 @@ namespace AutoTranslator_Core.Workflow
                 flags = Clear(flags, ClassificationLayer.Dll);
             if (!WorkflowIdentity.IsAiReviewCurrent(candidate))
                 flags = Clear(flags, ClassificationLayer.AiReview);
-            // Official Keyed declarations are direct localization evidence. Keep
-            // AI advice stored, but it cannot veto this narrow, current XML rule.
+            // Current XML rules for official keys and target-language source text outrank AI review.
             // The manual layer remains highest priority.
-            if (IsOfficialKeyedLocalization(candidate))
+            if (IsOfficialKeyedLocalization(candidate) || IsSourceAlreadyTargetLanguage(candidate))
             {
                 flags = Clear(flags, ClassificationLayer.AiReview);
                 flags = Clear(flags, ClassificationLayer.Dll);

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LanguageData>
-  <ATC_ModTitle>Réseau de traduction intelligent (IA Translation Network) V4.6 INTERNAL BETA</ATC_ModTitle>
+  <ATC_ModTitle>Réseau de traduction intelligent (IA Translation Network) 4.6</ATC_ModTitle>
   <ATC_TargetLang>Langue cible</ATC_TargetLang>
   <ATC_Lang_Traditional>Chinois traditionnel (Traditional Chinese)</ATC_Lang_Traditional>
   <ATC_Lang_Simplified>Chinois simplifié (Simplified Chinese)</ATC_Lang_Simplified>
@@ -93,7 +93,6 @@
   <ATC_StartFullScan>Traduire tous les mods</ATC_StartFullScan>
   <ATC_EmptyConfigWarning>Veuillez configurer au moins un profil API valide !</ATC_EmptyConfigWarning>
   <ATC_MaxThreads>Nombre de threads simultanés (Max Threads)</ATC_MaxThreads>
-  <ATC_MaxThreadsTip>Fortement recommandé : Nombre d'interfaces actives x 3</ATC_MaxThreadsTip>
   <ATC_Log_ApiRecovered>[API] Reconnexion réussie ! La chaîne de production reprend à grande vitesse.</ATC_Log_ApiRecovered>
   <ATC_Log_ApiRetry>[API] Serveur occupé ou délai d'attente dépassé. Nouvel essai dans {0} secondes...</ATC_Log_ApiRetry>
   <ATC_Log_ApiFallback>[API] Échec total de la traduction par blocs ! Passage en « mode duel » pour traduire phrase par phrase...</ATC_Log_ApiFallback>

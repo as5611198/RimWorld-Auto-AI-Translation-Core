@@ -45,6 +45,13 @@ namespace AutoTranslator_Core
                 MethodInfo removePrefix = AccessTools.Method(
                     typeof(SettingsWindowSizingPatch),
                     nameof(BeforeRemoveWindow));
+                MethodInfo acceptKey = AccessTools.Method(typeof(Window), nameof(Window.OnAcceptKeyPressed));
+                MethodInfo acceptPrefix = AccessTools.Method(
+                    typeof(SettingsWindowSizingPatch), nameof(BeforeAcceptKey));
+                MethodInfo windowInput = AccessTools.Method(
+                    typeof(WindowStack), nameof(WindowStack.HandleEventsHighPriority));
+                MethodInfo inputPrefix = AccessTools.Method(
+                    typeof(SettingsWindowSizingPatch), nameof(BeforeWindowInput));
                 if (getter == null || postfix == null || drawContents == null ||
                     drawPrefix == null || ModField == null)
                 {
@@ -63,8 +70,46 @@ namespace AutoTranslator_Core
                 {
                     Log.Warning("[AutoTranslationCore] Child settings window cleanup patch was not installed: target members were not found.");
                 }
+                if (acceptKey != null && acceptPrefix != null)
+                    harmony.Patch(acceptKey, prefix: new HarmonyMethod(acceptPrefix));
+                else
+                    Log.Warning("[AutoTranslationCore] Editor search key patch was not installed: target members were not found.");
+                if (windowInput != null && inputPrefix != null)
+                    harmony.Patch(windowInput, prefix: new HarmonyMethod(inputPrefix));
                 _installed = true;
             }
+        }
+
+        private static void BeforeWindowInput(WindowStack __instance)
+        {
+            if (!AutoTranslatorMod.IsWorkflowEditorSearchEnter(out bool translationSearchFocused)) return;
+
+            IList<Window> windows = __instance.Windows;
+            for (int i = windows.Count - 1; i >= 0; i--)
+            {
+                Window window = windows[i];
+                if (IsEditorHost(window))
+                {
+                    AutoTranslatorMod.HandleWorkflowEditorSearchEnter(translationSearchFocused);
+                    return;
+                }
+                if (window.absorbInputAroundWindow) return;
+            }
+        }
+
+        private static bool BeforeAcceptKey(Window __instance)
+        {
+            if (!IsEditorHost(__instance) ||
+                !AutoTranslatorMod.IsWorkflowEditorSearchEnter(out bool translationSearchFocused)) return true;
+            // While composing text the search field still owns Enter, even before it submits.
+            AutoTranslatorMod.HandleWorkflowEditorSearchEnter(translationSearchFocused);
+            return false;
+        }
+
+        private static bool IsEditorHost(Window window)
+        {
+            return window is MainTabWindow_AutoTranslator ||
+                (window is Dialog_ModSettings settings && ModField.GetValue(settings) is AutoTranslatorMod);
         }
 
         private static void BeforeRemoveWindow(WindowStack __instance, Window __0)
@@ -74,8 +119,9 @@ namespace AutoTranslator_Core
                 Dialog_ModSettings settingsWindow = __0 as Dialog_ModSettings;
                 if (settingsWindow == null) return;
 
-                Mod mod = ModField.GetValue(settingsWindow) as Mod;
-                if (!(mod is AutoTranslatorMod)) return;
+                AutoTranslatorMod mod = ModField.GetValue(settingsWindow) as AutoTranslatorMod;
+                if (mod == null) return;
+                mod.HideApiKeys();
 
                 IList openWindows = WindowListField.GetValue(__instance) as IList;
                 if (openWindows == null) return;

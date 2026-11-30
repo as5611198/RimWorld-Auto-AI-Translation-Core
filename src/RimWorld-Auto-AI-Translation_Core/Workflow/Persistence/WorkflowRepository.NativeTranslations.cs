@@ -10,12 +10,18 @@ namespace AutoTranslator_Core.Workflow.Persistence
     internal sealed partial class WorkflowRepository
     {
         private HashSet<string> _loadedNativeSources = new HashSet<string>(StringComparer.Ordinal);
-        private List<string> _nativeLoadOrder = new List<string>();
+        private Dictionary<string, int> _nativeLoadOrder = new Dictionary<string, int>(StringComparer.Ordinal);
 
         internal void SetLoadedNativeTranslationSources(IList<string> identities)
         {
             _loadedNativeSources = new HashSet<string>(identities, StringComparer.Ordinal);
-            _nativeLoadOrder = identities.ToList();
+            var loadOrder = new Dictionary<string, int>(StringComparer.Ordinal);
+            for (int index = 0; index < identities.Count; index++)
+            {
+                string identity = identities[index];
+                if (!loadOrder.ContainsKey(identity)) loadOrder.Add(identity, index);
+            }
+            _nativeLoadOrder = loadOrder;
         }
 
         internal HashSet<string> GetIncompleteNativeTranslationPackages(string targetLanguage)
@@ -120,16 +126,19 @@ namespace AutoTranslator_Core.Workflow.Persistence
             }
         }
 
-        internal bool HasNativeTranslationScan(string mod, string language, string fingerprint)
+        internal Dictionary<string, string> GetCompletedNativeTranslationScans(string language)
         {
+            var scans = new Dictionary<string, string>(StringComparer.Ordinal);
             using (DbConnection connection = _connections.OpenConnection())
             using (DbCommand command = connection.CreateCommand())
             {
-                command.CommandText = @"SELECT COUNT(*) FROM NativeTranslationScans
-                    WHERE mod_identity=@mod AND target_language=@language AND fingerprint=@fingerprint AND state='Completed';";
-                Add(command,"@mod",mod); Add(command,"@language",language); Add(command,"@fingerprint",fingerprint);
-                return Convert.ToInt32(command.ExecuteScalar()) > 0;
+                command.CommandText = @"SELECT mod_identity, fingerprint FROM NativeTranslationScans
+                    WHERE target_language=@language AND state='Completed';";
+                Add(command, "@language", language);
+                using (DbDataReader reader = command.ExecuteReader())
+                    while (reader.Read()) scans.Add(reader.GetString(0), reader.GetString(1));
             }
+            return scans;
         }
 
         internal void ReplaceNativeTranslationScan(string mod, string language, string fingerprint,
@@ -157,17 +166,22 @@ namespace AutoTranslator_Core.Workflow.Persistence
                     command.CommandText = "DELETE FROM NativeTranslationEntries WHERE mod_identity=@mod AND target_language=@language;";
                     Add(command,"@mod",mod); Add(command,"@language",language); command.ExecuteNonQuery();
                 }
-                foreach (NativeTranslationEntry entry in entries)
+                using (DbCommand insert = connection.CreateCommand())
                 {
-                    using (DbCommand command = connection.CreateCommand())
+                    insert.Transaction = transaction;
+                    insert.CommandText = @"INSERT OR REPLACE INTO NativeTranslationEntries
+                        (mod_identity,target_language,source_file,bucket,def_type,entry_key,translation_text)
+                        VALUES (@mod,@language,@file,@bucket,@type,@key,@text);";
+                    Add(insert, "@mod", mod);
+                    Add(insert, "@language", language);
+                    foreach (NativeTranslationEntry entry in entries)
                     {
-                        command.Transaction = transaction;
-                        command.CommandText = @"INSERT OR REPLACE INTO NativeTranslationEntries
-                            (mod_identity,target_language,source_file,bucket,def_type,entry_key,translation_text)
-                            VALUES (@mod,@language,@file,@bucket,@type,@key,@text);";
-                        Add(command,"@mod",mod); Add(command,"@language",language); Add(command,"@file",entry.SourceFile);
-                        Add(command,"@bucket",entry.Bucket); Add(command,"@type",entry.DefType);
-                        Add(command,"@key",entry.EntryKey); Add(command,"@text",entry.Text); command.ExecuteNonQuery();
+                        SetParameter(insert, "@file", entry.SourceFile);
+                        SetParameter(insert, "@bucket", entry.Bucket);
+                        SetParameter(insert, "@type", entry.DefType);
+                        SetParameter(insert, "@key", entry.EntryKey);
+                        SetParameter(insert, "@text", entry.Text);
+                        insert.ExecuteNonQuery();
                     }
                 }
                 transaction.Commit();
@@ -191,6 +205,7 @@ namespace AutoTranslator_Core.Workflow.Persistence
 
         internal List<NativeTranslationEntry> GetNativeTranslations(string language)
         {
+            Dictionary<string, int> loadOrder = _nativeLoadOrder;
             var entries = new List<NativeTranslationEntry>();
             using (DbConnection connection = _connections.OpenConnection())
             using (DbCommand command = connection.CreateCommand())
@@ -203,13 +218,13 @@ namespace AutoTranslator_Core.Workflow.Persistence
                 Add(command,"@language",language);
                 using (DbDataReader reader = command.ExecuteReader())
                     while (reader.Read())
-                        if (_loadedNativeSources.Contains(reader.GetString(0))) entries.Add(new NativeTranslationEntry
+                        if (loadOrder.ContainsKey(reader.GetString(0))) entries.Add(new NativeTranslationEntry
                         {
                             ModIdentity=reader.GetString(0),PackageId=reader.GetString(1),SourceFile=reader.GetString(2),
                             Bucket=reader.GetString(3),DefType=reader.GetString(4),EntryKey=reader.GetString(5),Text=reader.GetString(6)
                         });
             }
-            return entries.OrderBy(entry => _nativeLoadOrder.IndexOf(entry.ModIdentity)).ToList();
+            return entries.OrderBy(entry => loadOrder[entry.ModIdentity]).ToList();
         }
     }
 }

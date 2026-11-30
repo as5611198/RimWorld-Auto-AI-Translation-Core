@@ -60,10 +60,10 @@ namespace AutoTranslator_Core.TranslationPolicy
             else if (rootName.Equals("LanguageData", StringComparison.OrdinalIgnoreCase) ||
                      IsLanguageSourcePath(sourceFile))
             {
-                if ((sourceFile ?? string.Empty).IndexOf("DefInjected", StringComparison.OrdinalIgnoreCase) >= 0)
-                    TraverseLanguageData(document.Root, string.Empty, defType, TranslationPolicyBucket.DefInjected, context, candidates);
+                if (TranslationXmlDictionaryParser.IsDefInjectedPath(sourceFile))
+                    TraverseLanguageData(document.Root, defType, TranslationPolicyBucket.DefInjected, context, candidates);
                 else
-                    TraverseLanguageData(document.Root, string.Empty, string.Empty, TranslationPolicyBucket.Keyed, context, candidates);
+                    TraverseLanguageData(document.Root, string.Empty, TranslationPolicyBucket.Keyed, context, candidates);
             }
             return candidates.OrderBy(candidate => candidate.CandidateId, StringComparer.Ordinal).ToList();
         }
@@ -108,12 +108,25 @@ namespace AutoTranslator_Core.TranslationPolicy
             Action<string> warning = null)
         {
             DefXmlInheritanceResolver.Index index = DefXmlInheritanceResolver.CreateIndex();
+            AddNamedDefs(index, sourceFiles, 0, null, cancellationToken, warning);
+            return index;
+        }
+
+        internal static void AddNamedDefs(
+            DefXmlInheritanceResolver.Index index,
+            IEnumerable<string> sourceFiles,
+            int loadOrder,
+            Func<string, string, bool> applies,
+            CancellationToken cancellationToken,
+            Action<string> warning)
+        {
             foreach (string path in sourceFiles ?? Enumerable.Empty<string>())
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) continue;
                 try
                 {
+                    var namedDefs = new List<XmlNode>();
                     using (FileStream stream = new FileStream(
                                path, FileMode.Open, FileAccess.Read, FileShare.Read,
                                65536, FileOptions.SequentialScan))
@@ -127,9 +140,20 @@ namespace AutoTranslator_Core.TranslationPolicy
                             cancellationToken.ThrowIfCancellationRequested();
                             if (reader.NodeType != XmlNodeType.Element || reader.Depth != rootDepth + 1) continue;
                             if (string.IsNullOrWhiteSpace(reader.GetAttribute("Name"))) continue;
+                            if (!Applies(reader, applies))
+                            {
+                                SkipElement(reader);
+                                continue;
+                            }
                             XmlDocument document = LoadDefSubtree(reader);
-                            if (document.DocumentElement != null) index.Add(document.DocumentElement);
+                            RemoveInactiveChildren(document.DocumentElement, applies);
+                            if (document.DocumentElement != null) namedDefs.Add(document.DocumentElement);
                         }
+                    }
+                    foreach (XmlNode def in namedDefs)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        index.Add(def, loadOrder);
                     }
                 }
                 catch (OperationCanceledException) { throw; }
@@ -138,7 +162,6 @@ namespace AutoTranslator_Core.TranslationPolicy
                     warning?.Invoke((path ?? string.Empty) + ": " + ex.Message);
                 }
             }
-            return index;
         }
 
         public static List<TranslationPolicyCandidate> ScanSourceXmlFile(
@@ -149,6 +172,21 @@ namespace AutoTranslator_Core.TranslationPolicy
             Action<long, long, int> reportProgress = null,
             DefXmlInheritanceResolver.Index defInheritanceIndex = null,
             Action<string> inheritanceWarning = null)
+        {
+            return ScanSourceXmlFile(path, sourceFile, defType, context, reportProgress,
+                defInheritanceIndex, inheritanceWarning, 0, null);
+        }
+
+        internal static List<TranslationPolicyCandidate> ScanSourceXmlFile(
+            string path,
+            string sourceFile,
+            string defType,
+            TranslationPolicySourceContext context,
+            Action<long, long, int> reportProgress,
+            DefXmlInheritanceResolver.Index defInheritanceIndex,
+            Action<string> inheritanceWarning,
+            int defLoadOrder,
+            Func<string, string, bool> applies)
         {
             if (string.IsNullOrWhiteSpace(path)) throw new ArgumentNullException(nameof(path));
             long totalBytes = new FileInfo(path).Length;
@@ -163,13 +201,12 @@ namespace AutoTranslator_Core.TranslationPolicy
                 if (rootName.Equals("Defs", StringComparison.OrdinalIgnoreCase))
                     StreamDefs(
                         reader, candidates, context, reportProgress, stream, totalBytes,
-                        defInheritanceIndex, inheritanceWarning);
+                        defInheritanceIndex, inheritanceWarning, defLoadOrder, applies);
                 else if (rootName.Equals("LanguageData", StringComparison.OrdinalIgnoreCase) ||
                          IsLanguageSourcePath(sourceFile))
                     StreamLanguageData(
                         reader,
-                        (sourceFile ?? string.Empty).IndexOf(
-                            "DefInjected", StringComparison.OrdinalIgnoreCase) >= 0
+                        TranslationXmlDictionaryParser.IsDefInjectedPath(sourceFile)
                             ? TranslationPolicyBucket.DefInjected
                             : TranslationPolicyBucket.Keyed,
                         defType,
@@ -207,7 +244,7 @@ namespace AutoTranslator_Core.TranslationPolicy
             XDocument document = LoadDocument(xml);
             List<TranslationPolicyCandidate> candidates = new List<TranslationPolicyCandidate>();
             if (document.Root == null) return candidates;
-            TraverseLanguageData(document.Root, string.Empty, defType, bucket, context, candidates);
+            TraverseLanguageData(document.Root, defType, bucket, context, candidates);
             return candidates.OrderBy(candidate => candidate.CandidateId, StringComparer.Ordinal).ToList();
         }
 
@@ -217,8 +254,8 @@ namespace AutoTranslator_Core.TranslationPolicy
             XmlReaderSettings settings = new XmlReaderSettings
             {
                 DtdProcessing = DtdProcessing.Prohibit,
-                IgnoreComments = false,
-                IgnoreProcessingInstructions = false,
+                IgnoreComments = true,
+                IgnoreProcessingInstructions = true,
                 XmlResolver = null
             };
             using (StringReader stringReader = new StringReader(xml))
@@ -241,8 +278,8 @@ namespace AutoTranslator_Core.TranslationPolicy
             return new XmlReaderSettings
             {
                 DtdProcessing = DtdProcessing.Prohibit,
-                IgnoreComments = false,
-                IgnoreProcessingInstructions = false,
+                IgnoreComments = true,
+                IgnoreProcessingInstructions = true,
                 IgnoreWhitespace = true,
                 XmlResolver = null
             };
@@ -282,7 +319,9 @@ namespace AutoTranslator_Core.TranslationPolicy
             Stream stream,
             long totalBytes,
             DefXmlInheritanceResolver.Index defInheritanceIndex,
-            Action<string> inheritanceWarning)
+            Action<string> inheritanceWarning,
+            int defLoadOrder,
+            Func<string, string, bool> applies)
         {
             int rootDepth = reader.Depth;
             long lastReported = -1;
@@ -290,6 +329,11 @@ namespace AutoTranslator_Core.TranslationPolicy
             {
                 ReportStreamProgress(reader, stream, totalBytes, reportProgress, ref lastReported);
                 if (reader.NodeType != XmlNodeType.Element || reader.Depth != rootDepth + 1) continue;
+                if (!Applies(reader, applies))
+                {
+                    SkipElement(reader);
+                    continue;
+                }
                 string parentName = reader.GetAttribute("ParentName");
                 string inherit = reader.GetAttribute("Inherit");
                 if (defInheritanceIndex != null &&
@@ -299,9 +343,11 @@ namespace AutoTranslator_Core.TranslationPolicy
                     int sourceLineNumber = GetReaderLineNumber(reader);
                     XmlDocument document = LoadDefSubtree(reader);
                     XmlNode originalNode = document.DocumentElement;
+                    RemoveInactiveChildren(originalNode, applies);
                     ResolvedDefXmlNode resolved = defInheritanceIndex.Resolve(
                         originalNode,
                         context?.SourceFile,
+                        defLoadOrder,
                         inheritanceWarning);
                     string defName = DefXmlInheritanceResolver
                         .GetDirectChildText(originalNode, "defName")
@@ -321,7 +367,36 @@ namespace AutoTranslator_Core.TranslationPolicy
                 }
                 using (XmlReader subtree = reader.ReadSubtree())
                     StreamSingleDef(
-                        subtree, candidates, context, reportProgress, stream, totalBytes);
+                        subtree, candidates, context, reportProgress, stream, totalBytes, applies);
+            }
+        }
+
+        private static bool Applies(XmlReader reader, Func<string, string, bool> applies)
+        {
+            return applies == null || applies(reader.GetAttribute("MayRequire"), reader.GetAttribute("MayRequireAnyOf"));
+        }
+
+        private static void SkipElement(XmlReader reader)
+        {
+            if (reader.IsEmptyElement) return;
+            int depth = reader.Depth;
+            while (reader.Read() && reader.Depth > depth) { }
+        }
+
+        private static void RemoveInactiveChildren(XmlNode node, Func<string, string, bool> applies)
+        {
+            if (node == null || applies == null) return;
+            for (XmlNode child = node.FirstChild; child != null;)
+            {
+                XmlNode next = child.NextSibling;
+                if (child.NodeType == XmlNodeType.Element)
+                {
+                    if (applies(child.Attributes?["MayRequire"]?.Value, child.Attributes?["MayRequireAnyOf"]?.Value))
+                        RemoveInactiveChildren(child, applies);
+                    else
+                        node.RemoveChild(child);
+                }
+                child = next;
             }
         }
 
@@ -343,7 +418,8 @@ namespace AutoTranslator_Core.TranslationPolicy
             TranslationPolicySourceContext context,
             Action<long, long, int> reportProgress,
             Stream stream,
-            long totalBytes)
+            long totalBytes,
+            Func<string, string, bool> applies)
         {
             if (!reader.Read() || reader.NodeType != XmlNodeType.Element) return;
             string defType = reader.Name;
@@ -362,6 +438,11 @@ namespace AutoTranslator_Core.TranslationPolicy
                 ReportStreamProgress(reader, stream, totalBytes, reportProgress, ref lastReported);
                 if (reader.NodeType == XmlNodeType.Element)
                 {
+                    if (!Applies(reader, applies))
+                    {
+                        SkipElement(reader);
+                        continue;
+                    }
                     StreamElementFrame parent = stack[stack.Count - 1];
                     parent.HasElementChild = true;
                     string name = reader.Name;
@@ -390,13 +471,6 @@ namespace AutoTranslator_Core.TranslationPolicy
                     frame.LeafText.Append(reader.Value);
                     StreamElementFrame direct = stack.Count > 1 ? stack[1] : null;
                     direct?.DirectChildText?.Append(reader.Value);
-                }
-                else if ((reader.NodeType == XmlNodeType.Comment ||
-                          reader.NodeType == XmlNodeType.ProcessingInstruction) && stack.Count > 1)
-                {
-                    // XmlDocument in v3.0 kept these nodes. They make ChildNodes.Count != 1,
-                    // so a text-plus-comment/PI element is not a pure-text candidate.
-                    stack[stack.Count - 1].ContentNodeCount++;
                 }
                 else if (reader.NodeType == XmlNodeType.EndElement && stack.Count > 1)
                 {
@@ -501,11 +575,17 @@ namespace AutoTranslator_Core.TranslationPolicy
             {
                 ReportStreamProgress(reader, stream, totalBytes, reportProgress, ref lastReported);
                 if (reader.NodeType != XmlNodeType.Element || reader.Depth != rootDepth + 1) continue;
+                if (bucket == TranslationPolicyBucket.DefInjected)
+                {
+                    using (XmlReader subtree = reader.ReadSubtree())
+                        ReadDefInjectedLanguageEntry(
+                            XElement.Load(subtree, LoadOptions.SetLineInfo), defType, context, candidates);
+                    continue;
+                }
                 string name = reader.Name;
                 int line = GetReaderLineNumber(reader);
                 string value = ReadElementInnerText(reader);
                 if (string.IsNullOrEmpty(value)) continue;
-                value = NormalizeV3LanguageValue(bucket, value);
                 AddCandidate(candidates, context, bucket, defType, name,
                     GetTerminalFieldName(name), value, line);
             }
@@ -704,27 +784,34 @@ namespace AutoTranslator_Core.TranslationPolicy
         }
 
         private static void TraverseLanguageData(
-            XElement parent, string currentPath, string defType, TranslationPolicyBucket bucket,
+            XElement parent, string defType, TranslationPolicyBucket bucket,
             TranslationPolicySourceContext context, List<TranslationPolicyCandidate> candidates)
         {
-            // V3 LoadXmlFileToDict and ProcessModKeyed read only direct children of the file root.
             foreach (XElement child in parent.Elements())
             {
+                if (bucket == TranslationPolicyBucket.DefInjected)
+                {
+                    ReadDefInjectedLanguageEntry(child, defType, context, candidates);
+                    continue;
+                }
                 string childName = GetQualifiedName(child);
                 if (string.IsNullOrEmpty(child.Value)) continue;
                 AddCandidate(candidates, context, bucket, defType, childName,
-                    GetTerminalFieldName(childName),
-                    NormalizeV3LanguageValue(bucket, child.Value), GetLineNumber(child));
+                    GetTerminalFieldName(childName), child.Value, GetLineNumber(child));
             }
         }
 
-        private static string NormalizeV3LanguageValue(
-            TranslationPolicyBucket bucket, string value)
+        private static void ReadDefInjectedLanguageEntry(
+            XElement entry, string defType, TranslationPolicySourceContext context,
+            List<TranslationPolicyCandidate> candidates)
         {
-            string safeValue = value ?? string.Empty;
-            return bucket == TranslationPolicyBucket.DefInjected
-                ? safeValue.Replace("\\n", "\n").Replace("\\r", "\r").Replace("/n", "\n")
-                : safeValue;
+            TranslationXmlDictionaryParser.ReadDefInjectedEntry(entry, (key, value) =>
+            {
+                if (string.IsNullOrEmpty(value.Value)) return;
+                AddCandidate(candidates, context, TranslationPolicyBucket.DefInjected,
+                    defType, key, GetTerminalFieldName(key),
+                    TranslationXmlDictionaryParser.NormalizeDefInjectedValue(value.Value), GetLineNumber(value));
+            });
         }
 
         private static string GetDirectChildText(XElement parent, string childName)

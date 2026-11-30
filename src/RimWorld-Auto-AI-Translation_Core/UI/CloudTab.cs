@@ -28,7 +28,8 @@ namespace AutoTranslator_Core
             if (AutoTranslatorSettings.IsFetchingCloud) return;
 
             Text.Font = GameFont.Small;
-            string targetLangFolder = AutoTranslatorScanner.GetFolderNameByLanguage(Settings.CloudTargetLang);
+            TargetLanguage targetLanguage = Settings.TargetLang;
+            string targetLangFolder = AutoTranslatorScanner.GetFolderNameByLanguage(targetLanguage);
             EnsureCloudStatsCache(targetLangFolder);
 
             if (AutoTranslatorSettings.CloudConnectionFailed)
@@ -59,13 +60,29 @@ namespace AutoTranslator_Core
                 GUI.color = Color.white;
             }
 
-            Rect resultModeRow = l.GetRect(26f);
+            DrawCloudListTypeFilters(l);
+            l.Gap(4f);
+            Rect resultModeRow = l.GetRect(30f);
+            string modeAction = AutoTranslatorSettings.CloudShowMineOnly
+                ? WfText("已加载 Mod", "Loaded mods")
+                : WfText("我的上传", "My uploads");
+            float modeActionWidth = WorkflowUiStyle.ButtonWidth(modeAction);
+            Rect modeButton = new Rect(resultModeRow.xMax - modeActionWidth, resultModeRow.y,
+                modeActionWidth, resultModeRow.height);
+            if (WorkflowUiStyle.Button(modeButton, modeAction))
+            {
+                AutoTranslatorSettings.CloudShowMineOnly = !AutoTranslatorSettings.CloudShowMineOnly;
+                _cachedCloudDisplayMods = null;
+            }
+            Rect resultModeLabel = new Rect(resultModeRow.x, resultModeRow.y,
+                Mathf.Max(0f, modeButton.x - resultModeRow.x - 8f), resultModeRow.height);
+            string resultModeText = (AutoTranslatorSettings.CloudShowMineOnly
+                ? WfText("当前列表：我的上传记录", "Showing my uploads")
+                : WfText("当前列表：已加载 Mod / DLC", "Showing loaded mods / DLC")) +
+                " · " + GetCloudListTypeFilterLabel();
             GUI.color = new Color(0.7f, 0.9f, 1f);
-            string typeFilterLabel = GetCloudListTypeFilterLabel();
-            Widgets.Label(resultModeRow,
-                AutoTranslatorSettings.CloudShowMineOnly
-                    ? WfText("当前列表：我的上传记录", "Showing my uploads") + " · " + typeFilterLabel
-                    : WfText("当前列表：已加载 Mod / DLC", "Showing loaded mods / DLC") + " · " + typeFilterLabel);
+            WorkflowUiStyle.SingleLineLabel(resultModeLabel, resultModeText, GameFont.Small);
+            TooltipHandler.TipRegion(resultModeLabel, resultModeText);
             GUI.color = Color.white;
             l.Gap(10f);
 
@@ -94,7 +111,7 @@ namespace AutoTranslator_Core
                         continue;
                     }
 
-                    DrawOwnCloudRecordRow(ownRecords[i], rowRect, cloudLookup, targetLangFolder);
+                    DrawOwnCloudRecordRow(ownRecords[i], rowRect, cloudLookup, targetLangFolder, targetLanguage);
                 }
 
                 return;
@@ -123,7 +140,7 @@ namespace AutoTranslator_Core
                     continue;
                 }
 
-                DrawCloudModRow(localMods[i], rowRect, cloudLookup, targetLangFolder);
+                DrawCloudModRow(localMods[i], rowRect, cloudLookup, targetLangFolder, targetLanguage);
             }
         }
 

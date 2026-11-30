@@ -144,7 +144,8 @@ namespace AutoTranslator_Core
         private bool QueueBatchDownloadPreparation(string targetType)
         {
             CloudBatchDownloadMode mode = ParseBatchDownloadMode(targetType);
-            string targetLangStr = AutoTranslatorScanner.GetFolderNameByLanguage(AutoTranslatorMod.Settings.CloudTargetLang);
+            TargetLanguage targetLanguage = Settings.TargetLang;
+            string targetLangStr = AutoTranslatorScanner.GetFolderNameByLanguage(targetLanguage);
             List<CloudLocalModSnapshot> localMods = Verse.ModLister.AllInstalledMods
                 .Where(m => m.Active &&
                             !ShouldSkipCloudSharingMod(m) &&
@@ -189,7 +190,7 @@ namespace AutoTranslator_Core
 
                     string modeLabel = GetCloudBatchDownloadModeLabel(mode);
                     string scopeLabel = WfText("已加载 Mod / DLC", "Loaded mods / DLC");
-                    string targetLangLabel = GetLangLabel(Settings.CloudTargetLang);
+                    string targetLangLabel = GetLangLabel(targetLanguage);
                     string preview = string.Join("、", result.Items
                         .Take(8)
                         .Select(item => !string.IsNullOrWhiteSpace(item.DisplayName)
@@ -228,7 +229,7 @@ namespace AutoTranslator_Core
                         {
                             Verse.Messages.Message("ATC_Msg_BatchStart".Translate(result.Items.Count),
                                 RimWorld.MessageTypeDefOf.NeutralEvent, false);
-                            StartPreparedBatchDownload(result.Items, targetLangStr);
+                            StartPreparedBatchDownload(result.Items, targetLanguage);
                         },
                         WfText("取消", "Cancel"),
                         null,
@@ -383,10 +384,11 @@ namespace AutoTranslator_Core
             return record.TranslationDate;
         }
 
-        private static void StartPreparedBatchDownload(List<BatchDownloadItem> modsToDownload, string targetLangStr)
+        private static void StartPreparedBatchDownload(List<BatchDownloadItem> modsToDownload, TargetLanguage targetLanguage)
         {
             int queuedCount = modsToDownload != null ? modsToDownload.Count : 0;
             if (queuedCount <= 0) return;
+            string targetLangStr = AutoTranslatorScanner.GetFolderNameByLanguage(targetLanguage);
             if (!WorkflowTaskCoordinator.Instance.TryBegin(
                     WorkflowTaskKind.CloudTranslation,
                     "Cloud batch download",
@@ -410,7 +412,7 @@ namespace AutoTranslator_Core
                 HashSet<string> pendingPreclearedPackages = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 HashSet<string> packagesWithPreviousTranslations = ModUpdateDetector.GetPackageIdsWithLocalTranslationFilesForKnownPackages(
                     (modsToDownload ?? new List<BatchDownloadItem>()).Select(item => item.PackageId),
-                    AutoTranslatorMod.Settings.CloudTargetLang);
+                    targetLanguage);
 
                 try
                 {
@@ -729,8 +731,9 @@ namespace AutoTranslator_Core
             }
             string packPath = AutoTranslatorScanner.GetLocalPackPath();
             string workspaceRoot = System.IO.Path.Combine(packPath, "Upload_Workspace");
-            string targetLangFolder = AutoTranslatorScanner.GetFolderNameByLanguage(Settings.CloudTargetLang);
-            string targetLangLabel = GetLangLabel(Settings.CloudTargetLang);
+            TargetLanguage targetLanguage = Settings.TargetLang;
+            string targetLangFolder = AutoTranslatorScanner.GetFolderNameByLanguage(targetLanguage);
+            string targetLangLabel = GetLangLabel(targetLanguage);
             string liveLangDir = System.IO.Path.Combine(packPath, "Languages", targetLangFolder);
             string uNickname = Settings.CloudNickname;
             string uToken = Settings.CloudAdminToken;

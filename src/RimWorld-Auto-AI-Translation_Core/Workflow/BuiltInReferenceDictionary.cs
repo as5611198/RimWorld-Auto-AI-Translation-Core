@@ -4,9 +4,57 @@ namespace AutoTranslator_Core.Workflow
 {
     internal static class BuiltInReferenceDictionary
     {
-        // Curated from local official English Def labels and ChineseSimplified language archives.
+        // Curated from official English and Simplified Chinese game files and terminology corrections.
         internal static IEnumerable<ReferenceDictionaryEntry> Entries()
         {
+            const string sourceReference = "《中文翻译修订：特性改为特质》术语说明";
+            const string traitHint = "角色的人格或性格属性，如获得、移除或选择角色特质。";
+            const string featureHint = "游戏对象、内容或机制的特点。指界面里可以开启或关闭的一项功能时，按语境译为“功能”。";
+            yield return new ReferenceDictionaryEntry
+            {
+                EntryId = "builtin:zh-cn:terminology:trait",
+                TargetLanguage = "ChineseSimplified",
+                SourceForm = "trait",
+                TargetForm = "特质",
+                PartOfSpeech = "名词 / noun",
+                ContextHint = traitHint,
+                SourceReference = sourceReference,
+                IsBuiltIn = true
+            };
+            yield return new ReferenceDictionaryEntry
+            {
+                EntryId = "builtin:zh-cn:terminology:traits",
+                TargetLanguage = "ChineseSimplified",
+                SourceForm = "traits",
+                TargetForm = "特质",
+                PartOfSpeech = "复数名词 / plural noun",
+                ContextHint = traitHint,
+                SourceReference = sourceReference,
+                IsBuiltIn = true
+            };
+            yield return new ReferenceDictionaryEntry
+            {
+                EntryId = "builtin:zh-cn:terminology:feature",
+                TargetLanguage = "ChineseSimplified",
+                SourceForm = "feature",
+                TargetForm = "特性",
+                PartOfSpeech = "名词 / noun",
+                ContextHint = featureHint,
+                SourceReference = sourceReference,
+                IsBuiltIn = true
+            };
+            yield return new ReferenceDictionaryEntry
+            {
+                EntryId = "builtin:zh-cn:terminology:features",
+                TargetLanguage = "ChineseSimplified",
+                SourceForm = "features",
+                TargetForm = "特性",
+                PartOfSpeech = "复数名词 / plural noun",
+                ContextHint = featureHint,
+                SourceReference = sourceReference,
+                IsBuiltIn = true
+            };
+
             yield return new ReferenceDictionaryEntry { EntryId = "builtin:zh-cn:Core:ThingDef:GoJuice.label", TargetLanguage = "ChineseSimplified", SourceForm = "go-juice", TargetForm = "活力水", PartOfSpeech = "名词 / noun", ContextHint = "RimWorld 药物名称，战斗兴奋剂；不是普通果汁。", SourceReference = "Core/Defs/Drugs/GoJuice.xml -> Core/Languages/ChineseSimplified (简体中文).tar:DefInjected/ThingDef/GoJuice.xml#GoJuice.label", IsBuiltIn = true };
             yield return new ReferenceDictionaryEntry { EntryId = "builtin:zh-cn:Core:ThingDef:Luciferium.label", TargetLanguage = "ChineseSimplified", SourceForm = "luciferium", TargetForm = "魔鬼素", PartOfSpeech = "名词 / noun", ContextHint = "RimWorld 的魔鬼素药物名称，使用该游戏物品的义项。", SourceReference = "Core/Defs/Drugs/Luciferium.xml -> Core/Languages/ChineseSimplified (简体中文).tar:DefInjected/ThingDef/Luciferium.xml#Luciferium.label", IsBuiltIn = true };
             yield return new ReferenceDictionaryEntry { EntryId = "builtin:zh-cn:Core:ThingDef:Neutroamine.label", TargetLanguage = "ChineseSimplified", SourceForm = "neutroamine", TargetForm = "中性胺", PartOfSpeech = "名词 / noun", ContextHint = "RimWorld Core 的工业制品/制造原料名称，使用对应游戏实体的义项。", SourceReference = "Core/Defs/ThingDefs_Items/Items_Resource_Manufactured.xml -> Core/Languages/ChineseSimplified (简体中文).tar:DefInjected/ThingDef/Items_Resource_Manufactured.xml#Neutroamine.label", IsBuiltIn = true };
@@ -15,6 +63,17 @@ namespace AutoTranslator_Core.Workflow
             yield return new ReferenceDictionaryEntry { EntryId = "builtin:zh-cn:Core:ThingDef:DevilstrandCloth.label", TargetLanguage = "ChineseSimplified", SourceForm = "devilstrand", TargetForm = "魔菇布", PartOfSpeech = "名词 / noun", ContextHint = "织物/制作材料：由恶魔菇纤维制成的布，不指作物本体。", SourceReference = "Core/Defs/ThingDefs_Items/Items_Resource_Stuff.xml -> Core/Languages/ChineseSimplified (简体中文).tar:DefInjected/ThingDef/Items_Resource_Stuff.xml#DevilstrandCloth.label", IsBuiltIn = true };
             yield return new ReferenceDictionaryEntry { EntryId = "builtin:zh-cn:Core:ThingDef:Hyperweave.label", TargetLanguage = "ChineseSimplified", SourceForm = "hyperweave", TargetForm = "超织物", PartOfSpeech = "名词 / noun", ContextHint = "RimWorld Core 的制作材料/原料名称，使用对应游戏实体的义项。", SourceReference = "Core/Defs/ThingDefs_Items/Items_Resource_Stuff.xml -> Core/Languages/ChineseSimplified (简体中文).tar:DefInjected/ThingDef/Items_Resource_Stuff.xml#Hyperweave.label", IsBuiltIn = true };
             yield return new ReferenceDictionaryEntry { EntryId = "builtin:zh-cn:Core:ThingDef:Plant_Devilstrand.label", TargetLanguage = "ChineseSimplified", SourceForm = "devilstrand", TargetForm = "恶魔菇", PartOfSpeech = "名词 / noun", ContextHint = "种植/作物：活的恶魔菇，不指制成的魔菇布。", SourceReference = "Core/Defs/ThingDefs_Plants/Plants_Cultivated_Farm.xml -> Core/Languages/ChineseSimplified (简体中文).tar:DefInjected/ThingDef/Plants_Cultivated_Farm.xml#Plant_Devilstrand.label", IsBuiltIn = true };
+            yield return new ReferenceDictionaryEntry
+            {
+                EntryId = "builtin:zh-cn:Core:ThingDef:Megaspider.race.meatLabel",
+                TargetLanguage = "ChineseSimplified",
+                SourceForm = "insect meat",
+                TargetForm = "虫肉",
+                PartOfSpeech = "名词 / noun",
+                ContextHint = "RimWorld 的食材名称，指屠宰巨型蜘蛛等虫族生物得到的生肉。",
+                SourceReference = "Core/Defs/ThingDefs_Races/Races_Animal_Insect.xml -> Core/Languages/ChineseSimplified (简体中文).tar:DefInjected/ThingDef/Races_Animal_Insect.xml#Megaspider.race.meatLabel",
+                IsBuiltIn = true
+            };
             yield return new ReferenceDictionaryEntry { EntryId = "builtin:zh-cn:Core:ThingDef:Chemfuel.label", TargetLanguage = "ChineseSimplified", SourceForm = "chemfuel", TargetForm = "化合燃料", PartOfSpeech = "名词 / noun", ContextHint = "RimWorld Core 的工业制品/制造原料名称，使用对应游戏实体的义项。", SourceReference = "Core/Defs/ThingDefs_Items/Items_Resource_Manufactured.xml -> Core/Languages/ChineseSimplified (简体中文).tar:DefInjected/ThingDef/Items_Resource_Manufactured.xml#Chemfuel.label", IsBuiltIn = true };
             yield return new ReferenceDictionaryEntry { EntryId = "builtin:zh-cn:Core:ThingDef:ComponentIndustrial.label", TargetLanguage = "ChineseSimplified", SourceForm = "component", TargetForm = "零部件", PartOfSpeech = "名词 / noun", ContextHint = "RimWorld Core 的工业制品/制造原料名称，使用对应游戏实体的义项。", SourceReference = "Core/Defs/ThingDefs_Items/Items_Resource_Manufactured.xml -> Core/Languages/ChineseSimplified (简体中文).tar:DefInjected/ThingDef/Items_Resource_Manufactured.xml#ComponentIndustrial.label", IsBuiltIn = true };
             yield return new ReferenceDictionaryEntry { EntryId = "builtin:zh-cn:Core:ThingDef:ComponentSpacer.label", TargetLanguage = "ChineseSimplified", SourceForm = "advanced component", TargetForm = "高级零部件", PartOfSpeech = "名词 / noun", ContextHint = "RimWorld Core 的工业制品/制造原料名称，使用对应游戏实体的义项。", SourceReference = "Core/Defs/ThingDefs_Items/Items_Resource_Manufactured.xml -> Core/Languages/ChineseSimplified (简体中文).tar:DefInjected/ThingDef/Items_Resource_Manufactured.xml#ComponentSpacer.label", IsBuiltIn = true };

@@ -36,7 +36,7 @@
   <ATC_UIManager_IgnoreEntryTip>이 항목에만 적용됩니다. 무시하면 저장된 번역이 삭제됩니다. 다시 클릭하면 무시를 해제합니다.</ATC_UIManager_IgnoreEntryTip>
   <ATC_UIManager_BlockMod>이 모드의 화면 번역 끄기</ATC_UIManager_BlockMod>
   <ATC_UIManager_ModBlocked>이 모드의 화면 번역 꺼짐</ATC_UIManager_ModBlocked>
-  <ATC_UIManager_BlockModTip>이 모드의 버튼, 메뉴, 도움말을 화면 번역에서 건너뜁니다. 다시 켜면 저장된 번역이 표시되고 기록된 미번역 문구를 번역합니다.</ATC_UIManager_BlockModTip>
+  <ATC_UIManager_BlockModTip>이 모드의 버튼, 메뉴, 도움말을 화면 번역에서 건너뜁니다. UI 인터셉터가 켜져 있을 때 이 설정을 다시 켜면 저장된 번역이 표시됩니다. 기록된 미번역 문구는 새 문구 자동 번역도 켜져 있을 때 번역됩니다.</ATC_UIManager_BlockModTip>
   <ATC_UIManager_Save>번역 저장</ATC_UIManager_Save>
   <ATC_UIManager_Reset>번역 제거</ATC_UIManager_Reset>
   <ATC_UIManager_Saved>UI 번역을 저장하고 새로 고쳤습니다.</ATC_UIManager_Saved>

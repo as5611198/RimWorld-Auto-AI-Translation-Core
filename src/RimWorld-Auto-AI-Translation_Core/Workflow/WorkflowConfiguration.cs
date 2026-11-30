@@ -49,6 +49,7 @@ namespace AutoTranslator_Core.Workflow
 
     public sealed class WorkflowExecutionOptions
     {
+        public bool? OneClickAiReviewEnabled { get; set; }
         public AiReviewScope TemporaryAiReviewScope { get; set; }
         public double? TemporaryUndeterminedTranslationRatio { get; set; }
         public ICollection<string> CandidateIds { get; set; }

@@ -43,7 +43,7 @@ namespace AutoTranslator_Core
 
             float y = inRect.height - 40f;
             if (WorkflowUiStyle.Button(new Rect(0f, y, 120f, 36f),
-                    AutoTranslatorMod.WfText("清空", "Clear"), WorkflowButtonStyle.Quiet))
+                    AutoTranslatorMod.WfText("清空", "Clear"), WorkflowButtonStyle.Quiet, _draft.Length > 0))
                 _draft = string.Empty;
             if (WorkflowUiStyle.Button(new Rect(inRect.width - 254f, y, 120f, 36f),
                     AutoTranslatorMod.WfText("取消", "Cancel"), WorkflowButtonStyle.Quiet))

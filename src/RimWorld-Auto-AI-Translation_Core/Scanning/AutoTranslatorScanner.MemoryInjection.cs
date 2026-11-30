@@ -1,5 +1,6 @@
 using Newtonsoft.Json;
 using RimWorld;
+using RimWorld.QuestGen;
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -93,6 +94,7 @@ namespace AutoTranslator_Core
             public int CurrentDefEntryIndex;
             public DefInjectionPackage CurrentPackage;
             public Type CurrentDefType;
+            public HashSet<string> CurrentQuestTextPaths;
             public int InjectedKeyed;
             public int InjectedDefs;
             public int ClearedKeyed;
@@ -627,14 +629,25 @@ namespace AutoTranslator_Core
 
                     if (!officialDefs.TryGetValue(pair.Key, out Dictionary<string, string> officialTypeTranslations)) continue;
                     MemoryDropDefTypePayload typePayload = GetOrCreateMemoryDropDefPayload(payload, pair.Key);
+                    bool quest = QuestTranslationPath.IsQuestDefType(pair.Key);
 
                     foreach (string key in pair.Value)
                     {
                         if (string.IsNullOrWhiteSpace(key)) continue;
                         if (typePayload.Data.ContainsKey(key)) continue;
-                        if (!officialTypeTranslations.TryGetValue(key, out string value) || string.IsNullOrWhiteSpace(value)) continue;
+                        string fallbackKey = key;
+                        if (quest)
+                        {
+                            string alternate = QuestTranslationPath.HasSlateRefSuffix(key)
+                                ? QuestTranslationPath.LegacyKey(key)
+                                : key + QuestTranslationPath.Suffix;
+                            if (typePayload.Data.ContainsKey(alternate)) continue;
+                            if (!officialTypeTranslations.ContainsKey(key)) fallbackKey = alternate;
+                        }
+                        if (!officialTypeTranslations.TryGetValue(fallbackKey, out string value) ||
+                            string.IsNullOrWhiteSpace(value)) continue;
 
-                        typePayload.Data[key] = value;
+                        typePayload.Data[fallbackKey] = value;
                         payload.OfficialFallbackDefs++;
                     }
                 }
@@ -942,7 +955,13 @@ namespace AutoTranslator_Core
                 original.loadErrors.Add(error);
                 AutoTranslatorSettings.AddWarningLog("XML 增量注入：" + error);
             }
-            if (batch.injections.Values.Any(injection => !injection.injected)) state.InjectionFailed = true;
+            foreach (var entry in batch.injections)
+            {
+                if (entry.Value.injected) continue;
+                InspectRuntimeDefPath(batch.defType, entry.Key, out _, out bool missingDef, out string reason);
+                if (!RecordUnavailableRuntimeDef(state, batch.defType, entry.Key, missingDef, reason))
+                    state.InjectionFailed = true;
+            }
         }
 
         private static IEnumerator<int> FinalizeMemoryDropSteps(MemoryDropApplyState state)
@@ -958,7 +977,7 @@ namespace AutoTranslator_Core
                 yield return 0;
             }
             state.FinalizationPhase = 3;
-            using (var normalize = NormalizeInjectedDefsSteps()) while (normalize.MoveNext()) yield return 0;
+            using (var normalize = NormalizeInjectedDefsSteps(state.Language)) while (normalize.MoveNext()) yield return 0;
             state.FinalizationPhase = 4;
         }
 
@@ -1078,31 +1097,32 @@ namespace AutoTranslator_Core
                 {
                     yield return 0;
                     if (string.IsNullOrWhiteSpace(key)) continue;
-                    string runtimeKey = GetRuntimeDefKey(defType, key);
+                    InspectRuntimeDefPath(defType, key, out string path, out _, out _);
+                    string runtimeKey = GetRuntimeDefKey(defType, path);
                     if (!RuntimeInjectedDefKeys.Remove(runtimeKey)) continue;
 
-                    package.injections.TryGetValue(key, out DefInjectionPackage.DefInjection currentInjection);
+                    package.injections.TryGetValue(path, out DefInjectionPackage.DefInjection currentInjection);
                     if (RuntimeDefBaselines.TryGetValue(runtimeKey, out RuntimeDefBaseline baseline) && baseline.HadInjection)
                     {
-                        package.injections[key] = CreateRuntimeDefInjection(key, baseline.Injection);
+                        package.injections[path] = CreateRuntimeDefInjection(path, baseline.Injection);
                     }
                     else if (currentInjection != null && currentInjection.replacedString != null)
                     {
-                        DefInjectionPackage.DefInjection restoreInjection = CreateRuntimeDefInjection(key, currentInjection.replacedString);
-                        package.injections[key] = restoreInjection;
+                        DefInjectionPackage.DefInjection restoreInjection = CreateRuntimeDefInjection(path, currentInjection.replacedString);
+                        package.injections[path] = restoreInjection;
                         state.TemporaryDefRestores.Add(new RuntimeDefRestoreRemoval
                         {
                             Package = package,
-                            Path = key,
+                            Path = path,
                             Injection = restoreInjection
                         });
                     }
                     else
                     {
-                        package.injections.Remove(key);
+                        package.injections.Remove(path);
                     }
 
-                    QueueChangedDef(state, package, key);
+                    QueueChangedDef(state, package, path);
                     RuntimeDefBaselines.Remove(runtimeKey);
                     state.ClearedDefs++;
                     state.NeedsDataInjection = true;
@@ -1298,7 +1318,7 @@ namespace AutoTranslator_Core
                 activeLang.InjectIntoData_BeforeImpliedDefs();
                 activeLang.InjectIntoData_AfterImpliedDefs();
                 RemoveTemporaryDefRestores(temporaryRemovals);
-                NormalizeInjectedDefs();
+                NormalizeInjectedDefs(activeLang);
             }
 
             RuntimeKeyedBaselines.Clear();
@@ -1422,6 +1442,9 @@ namespace AutoTranslator_Core
                     Type defType = GenTypes.GetTypeInAnyAssembly(typePayload.DefTypeName);
                     if (defType == null)
                     {
+                        state.UnavailableDefs += typePayload.Data.Count;
+                        if (state.FirstUnavailableDef == null)
+                            state.FirstUnavailableDef = typePayload.DefTypeName + "（定义类型未加载）";
                         state.DefTypeIndex++;
                         continue;
                     }
@@ -1435,9 +1458,11 @@ namespace AutoTranslator_Core
 
                     state.CurrentPackage = package;
                     state.CurrentDefType = defType;
-                    state.CurrentDefEntries = typePayload.Data != null
-                        ? typePayload.Data.ToList()
-                        : new List<KeyValuePair<string, string>>();
+                    bool quest = QuestTranslationPath.IsQuestDefType(typePayload.DefTypeName);
+                    state.CurrentQuestTextPaths = quest ? new HashSet<string>(StringComparer.OrdinalIgnoreCase) : null;
+                    state.CurrentDefEntries = quest
+                        ? typePayload.Data.OrderByDescending(entry => QuestTranslationPath.HasSlateRefSuffix(entry.Key)).ToList()
+                        : typePayload.Data.ToList();
                     state.CurrentDefEntryIndex = 0;
                 }
 
@@ -1450,37 +1475,27 @@ namespace AutoTranslator_Core
                         continue;
                     }
 
-                    // Cloud/local packs may also contain optional or older Mod content.
-                    // Keep those translations on disk, but do not submit an absent Def
-                    // as a failed field injection in the currently loaded game.
-                    if (IsRuntimeDefTargetMissing(state.CurrentDefType, kvp.Key))
-                    {
-                        state.UnavailableDefs++;
-                        if (state.FirstUnavailableDef == null)
-                            state.FirstUnavailableDef = state.CurrentDefType.Name + "/" + kvp.Key;
-                        continue;
-                    }
+                    // Most entries were already applied during the early language pass.
+                    if (state.CurrentQuestTextPaths == null &&
+                        state.CurrentPackage.injections.TryGetValue(kvp.Key, out var applied) && applied.injected &&
+                        string.Equals(applied.injection, kvp.Value, StringComparison.Ordinal)) continue;
 
-                    DefInjectionPackage.DefInjection existing;
-                    if (state.CurrentPackage.injections.TryGetValue(kvp.Key, out existing) && existing.injected &&
-                        string.Equals(existing.injection, kvp.Value, StringComparison.Ordinal)) continue;
-                    if (IsRuntimeDefFieldTargetMissing(state.CurrentDefType, kvp.Key, out string missingPathReason))
-                    {
-                        state.UnavailableDefPaths++;
-                        string detail = state.CurrentDefType.Name + "/" + kvp.Key + "：" + missingPathReason;
-                        if (state.UnavailableDefPathExamples.Count < 3)
-                            state.UnavailableDefPathExamples.Add(detail);
-                        AutoTranslatorSettings.AddDebugLog("XML 跳过当前不存在的字段路径：" + detail);
+                    InspectRuntimeDefPath(state.CurrentDefType, kvp.Key, out string path,
+                        out bool missingDef, out string missingPathReason);
+                    if (RecordUnavailableRuntimeDef(state, state.CurrentDefType, kvp.Key, missingDef, missingPathReason))
                         continue;
-                    }
-                    RememberRuntimeDefBaseline(state.CurrentDefType, state.CurrentPackage, kvp.Key);
-                    state.CurrentPackage.injections[kvp.Key] = new DefInjectionPackage.DefInjection
+                    if (state.CurrentQuestTextPaths != null && QuestTranslationPath.HasSlateRefSuffix(path) &&
+                        !state.CurrentQuestTextPaths.Add(path)) continue;
+                    if (state.CurrentPackage.injections.TryGetValue(path, out var existing) && existing.injected &&
+                        string.Equals(existing.injection, kvp.Value, StringComparison.Ordinal)) continue;
+                    RememberRuntimeDefBaseline(state.CurrentDefType, state.CurrentPackage, path);
+                    state.CurrentPackage.injections[path] = new DefInjectionPackage.DefInjection
                     {
-                        path = kvp.Key,
+                        path = path,
                         injection = kvp.Value
                     };
-                    QueueChangedDef(state, state.CurrentPackage, kvp.Key);
-                    RuntimeInjectedDefKeys.Add(GetRuntimeDefKey(state.CurrentDefType, kvp.Key));
+                    QueueChangedDef(state, state.CurrentPackage, path);
+                    RuntimeInjectedDefKeys.Add(GetRuntimeDefKey(state.CurrentDefType, path));
                     state.InjectedDefs++;
                     state.NeedsDataInjection = true;
                 }
@@ -1489,6 +1504,7 @@ namespace AutoTranslator_Core
                 {
                     state.CurrentPackage = null;
                     state.CurrentDefType = null;
+                    state.CurrentQuestTextPaths = null;
                     state.CurrentDefEntries = null;
                     state.CurrentDefEntryIndex = 0;
                     state.DefTypeIndex++;
@@ -1496,18 +1512,6 @@ namespace AutoTranslator_Core
             }
 
             return state.DefTypeIndex < state.Payload.DefsByType.Count || state.CurrentDefEntries != null;
-        }
-
-        private static bool IsRuntimeDefTargetMissing(Type defType, string path)
-        {
-            // Match the game's own SetDefFieldAtPath lookup, including TKey aliases
-            // and renamed Defs. A malformed field path still goes to the injector.
-            if (TKeySystem.TryGetNormalizedPath(path, out string normalizedPath)) path = normalizedPath;
-            int separator = path == null ? -1 : path.IndexOf('.');
-            if (separator <= 0) return false;
-            string defName = BackCompatibility.BackCompatibleDefName(
-                defType, path.Substring(0, separator), true, null);
-            return GenDefDatabase.GetDefSilentFail(defType, defName, false) == null;
         }
 
         private static void ReportUnavailableRuntimeDefs(MemoryDropApplyState state)
@@ -1519,31 +1523,76 @@ namespace AutoTranslator_Core
             if (state.UnavailableDefPaths > 0)
                 AutoTranslatorSettings.AddWarningLog(
                     "本次跳过 " + state.UnavailableDefPaths +
-                    " 条当前字段路径不存在的译文，这些条目未显示，文件已保留；其他译文继续加载。详情：" +
+                    " 条找不到对应文字的 Def 译文，文件已保留；其他译文继续加载。详情：" +
                     string.Join("；", state.UnavailableDefPathExamples));
         }
 
-        private static bool IsRuntimeDefFieldTargetMissing(Type defType, string path, out string reason)
+        private static bool RecordUnavailableRuntimeDef(
+            MemoryDropApplyState state, Type defType, string key, bool missingDef, string reason)
         {
+            if (missingDef)
+            {
+                state.UnavailableDefs++;
+                if (state.FirstUnavailableDef == null) state.FirstUnavailableDef = defType.Name + "/" + key;
+                return true;
+            }
+            if (reason == null) return false;
+            state.UnavailableDefPaths++;
+            string detail = defType.Name + "/" + key + "：" + reason;
+            if (state.UnavailableDefPathExamples.Count < 3)
+                state.UnavailableDefPathExamples.Add(detail);
+            AutoTranslatorSettings.AddDebugLog("XML 跳过找不到对应文字的路径：" + detail);
+            return true;
+        }
+
+        internal static string GetQuestTranslationOutputPath(string path)
+        {
+            InspectRuntimeDefPath(typeof(QuestScriptDef), path, out string resolvedPath, out _, out _);
+            return QuestTranslationPath.HasSlateRefSuffix(resolvedPath)
+                ? QuestTranslationPath.LegacyKey(path) + QuestTranslationPath.Suffix
+                : path;
+        }
+
+        private static void InspectRuntimeDefPath(Type defType, string path, out string resolvedPath,
+            out bool missingDef, out string reason)
+        {
+            resolvedPath = path;
+            missingDef = false;
             reason = null;
             try
             {
-                if (TKeySystem.TryGetNormalizedPath(path, out string normalizedPath)) path = normalizedPath;
-                string[] parts = (path ?? string.Empty).Split('.');
-                if (parts.Length < 2 || parts.Any(string.IsNullOrWhiteSpace)) return false;
+                bool quest = defType == typeof(QuestScriptDef);
+                bool explicitSlateRef = quest && QuestTranslationPath.HasSlateRefSuffix(path);
+                string lookupPath = TKeySystem.TryGetNormalizedPath(path, out string normalizedPath) ? normalizedPath : path;
+                string[] parts = (lookupPath ?? string.Empty).Split('.');
+                if (parts.Length < 2 || parts.Any(string.IsNullOrWhiteSpace)) return;
                 string defName = BackCompatibility.BackCompatibleDefName(defType, parts[0], true, null);
-                object target = GenDefDatabase.GetDefSilentFail(defType, defName, false);
-                // Missing Defs have their own counter; this check concerns their fields.
-                if (target == null) return false;
+                object target = GenDefDatabase.GetDefSilentFail(defType, parts[0], false);
+                if (target == null && !string.Equals(parts[0], defName, StringComparison.Ordinal))
+                {
+                    target = GenDefDatabase.GetDefSilentFail(defType, defName, false);
+                    if (target != null)
+                    {
+                        parts[0] = defName;
+                        lookupPath = string.Join(".", parts);
+                        resolvedPath = lookupPath;
+                    }
+                }
+                if (target == null)
+                {
+                    missingDef = true;
+                    return;
+                }
+                if (explicitSlateRef) resolvedPath = lookupPath;
                 const BindingFlags fields = BindingFlags.Instance | BindingFlags.Static |
                     BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.IgnoreCase;
+                FieldInfo listField = null;
                 for (int i = 1; i < parts.Length; i++)
                 {
                     if (target == null)
                     {
-                        // Some leaf/list assignments can initialize an empty value.
-                        // Without a concrete object, let the game decide.
-                        return false;
+                        reason = "路径中的 " + parts[i - 1] + " 为空";
+                        return;
                     }
                     string segment = parts[i];
                     bool numericIndex = int.TryParse(segment, out int index);
@@ -1556,9 +1605,22 @@ namespace AutoTranslator_Core
                                 .Cast<LoadAliasAttribute>().Any(alias => alias.alias == segment));
                         if (field != null)
                         {
-                            // A null leaf can still receive a string. Let the game check
-                            // field types, NoTranslate and all actual assignment errors.
-                            if (i == parts.Length - 1) return false;
+                            if (i == parts.Length - 1)
+                            {
+                                if (quest && (field.FieldType == typeof(SlateRef<string>) ||
+                                              field.FieldType == typeof(SlateRef<TaggedString>)) &&
+                                    !field.IsDefined(typeof(NoTranslateAttribute), true) &&
+                                    !field.IsDefined(typeof(UnsavedAttribute), true))
+                                {
+                                    resolvedPath = lookupPath + QuestTranslationPath.Suffix;
+                                }
+                                else if (typeof(IList).IsAssignableFrom(field.FieldType))
+                                {
+                                    reason = "字段 " + segment + " 是列表，译文未指定其中的条目";
+                                }
+                                return;
+                            }
+                            listField = field;
                             target = field.GetValue(target);
                             continue;
                         }
@@ -1573,24 +1635,43 @@ namespace AutoTranslator_Core
                             if (separator >= 0)
                             {
                                 handle = segment.Substring(0, separator);
-                                if (!int.TryParse(segment.Substring(separator + 1), out handleIndex)) return false;
+                                if (!int.TryParse(segment.Substring(separator + 1), out handleIndex)) return;
                             }
-                            index = TranslationHandleUtility.GetElementIndexByHandle(list, handle, handleIndex);
+                            try
+                            {
+                                index = TranslationHandleUtility.GetElementIndexByHandle(list, handle, handleIndex);
+                            }
+                            catch (InvalidOperationException ex) when (
+                                ex.Message == $"None of the list elements have a handle named {handle}." ||
+                                (ex.Message.StartsWith(
+                                    $"Tried to access handle {handle}[{Math.Max(0, handleIndex)}], but there are only ",
+                                    StringComparison.Ordinal) &&
+                                 ex.Message.EndsWith(" handles matching this name.", StringComparison.Ordinal)))
+                            {
+                                // Verse throws for a missing name or occurrence instead of returning an index.
+                                index = -1;
+                            }
                         }
                         if (index < 0 || index >= list.Count)
                         {
-                            // TranslationCanChangeCount allows some string lists to
-                            // grow. Out-of-range alone is not proof of an obsolete key.
-                            return false;
+                            if (i == parts.Length - 1 && numericIndex && index >= 0 &&
+                                target is IList<string> &&
+                                listField?.IsDefined(typeof(TranslationCanChangeCountAttribute), true) == true)
+                                return;
+                            reason = numericIndex
+                                ? "当前列表没有第 " + segment + " 项（从 0 开始）"
+                                : "当前列表没有名为 " + segment + " 的条目";
+                            return;
                         }
-                        if (i == parts.Length - 1) return false;
+                        if (i == parts.Length - 1) return;
                         target = list[index];
+                        listField = null;
                         continue;
                     }
                     // Other custom indexers remain the game's responsibility.
-                    if (numericIndex || targetType.GetProperty("Count") != null) return false;
+                    if (numericIndex || targetType.GetProperty("Count") != null) return;
                     reason = "字段 " + segment + " 在 " + targetType.FullName + " 中不存在";
-                    return true;
+                    return;
                 }
             }
             catch
@@ -1598,7 +1679,6 @@ namespace AutoTranslator_Core
                 // An inspection failure is not proof that a target is absent.
                 // Keep the normal injection and its error reporting in that case.
             }
-            return false;
         }
 
         private static void FinishMemoryDropApply(MemoryDropApplyState state, bool success)
@@ -1724,40 +1804,75 @@ namespace AutoTranslator_Core
             foreach (TaskCompletionSource<bool> waiter in waiters) waiter.TrySetResult(success);
         }
 
-        private static void NormalizeInjectedDefs()
+        private static void NormalizeInjectedDefs(LoadedLanguage language)
         {
-            using (var steps = NormalizeInjectedDefsSteps()) while (steps.MoveNext()) { }
+            using (var steps = NormalizeInjectedDefsSteps(language)) while (steps.MoveNext()) { }
         }
 
-        private static IEnumerator<int> NormalizeInjectedDefsSteps()
+        private static IEnumerator<int> CollectAppliedDefTranslationPaths(
+            LoadedLanguage language, Type defType, HashSet<string> paths)
         {
+            var package = language?.defInjections?.FirstOrDefault(item => item.defType == defType);
+            if (package?.injections == null) yield break;
+
+            int inspected = 0;
+            foreach (var entry in package.injections)
+            {
+                var translation = entry.Value;
+                if (translation.injected && !translation.isPlaceholder && !string.IsNullOrWhiteSpace(translation.injection))
+                {
+                    // Use the path resolved by the game so translation aliases protect the actual field.
+                    paths.Add(string.IsNullOrEmpty(translation.normalizedPath) ? entry.Key : translation.normalizedPath);
+                }
+                if (++inspected % 64 == 0) yield return 0;
+            }
+        }
+
+        private static IEnumerator<int> NormalizeInjectedDefsSteps(LoadedLanguage language)
+        {
+            var translatedRecipeFields = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            using (var paths = CollectAppliedDefTranslationPaths(language, typeof(RecipeDef), translatedRecipeFields))
+                while (paths.MoveNext()) yield return 0;
             foreach (var recipe in DefDatabase<RecipeDef>.AllDefsListForReading)
             {
-                NormalizeAutoGeneratedRecipeText(recipe);
+                NormalizeAutoGeneratedRecipeText(recipe, translatedRecipeFields);
                 yield return 0;
             }
 
+            var translatedThingFields = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            using (var paths = CollectAppliedDefTranslationPaths(language, typeof(ThingDef), translatedThingFields))
+                while (paths.MoveNext()) yield return 0;
             foreach (var thingDef in DefDatabase<ThingDef>.AllDefsListForReading)
             {
                 yield return 0;
-                NormalizeThingDescriptionLead(thingDef);
+                if (!translatedThingFields.Contains(thingDef.defName + ".description"))
+                    NormalizeThingDescriptionLead(thingDef);
 
                 if (thingDef.race != null && !string.IsNullOrEmpty(thingDef.label))
                 {
 
-                    if (thingDef.race.corpseDef != null && thingDef.race.corpseDef.defName == "Corpse_" + thingDef.defName)
+                    if (thingDef.race.corpseDef != null &&
+                        thingDef.race.corpseDef.defName == "Corpse_" + thingDef.defName &&
+                        !translatedThingFields.Contains(thingDef.race.corpseDef.defName + ".label"))
                     {
                         thingDef.race.corpseDef.label = "CorpseLabel".Translate(thingDef.label).Resolve();
                     }
 
 
-                    if (thingDef.race.meatDef != null && thingDef.race.meatDef.defName == "Meat_" + thingDef.defName)
+                    // RimWorld derives the meat name from the race only when no explicit meat label is defined.
+                    if (thingDef.race.meatDef != null &&
+                        thingDef.race.meatDef.defName == "Meat_" + thingDef.defName &&
+                        string.IsNullOrEmpty(thingDef.race.meatLabel) &&
+                        !translatedThingFields.Contains(thingDef.race.meatDef.defName + ".label"))
                     {
                         thingDef.race.meatDef.label = "MeatLabel".Translate(thingDef.label).Resolve();
                     }
 
 
-                    if (thingDef.race.leatherDef != null && !string.IsNullOrEmpty(thingDef.race.leatherDef.label) && thingDef.race.leatherDef.defName == "Leather_" + thingDef.defName)
+                    if (thingDef.race.leatherDef != null &&
+                        !string.IsNullOrEmpty(thingDef.race.leatherDef.label) &&
+                        thingDef.race.leatherDef.defName == "Leather_" + thingDef.defName &&
+                        !translatedThingFields.Contains(thingDef.race.leatherDef.defName + ".label"))
                     {
                         string engName = thingDef.defName;
                         if (thingDef.race.leatherDef.label.IndexOf(engName, StringComparison.OrdinalIgnoreCase) >= 0)
@@ -1796,17 +1911,20 @@ namespace AutoTranslator_Core
 
         // 這個方法負責清除 Global翻譯Database 資料。
         // EN: This method clears global translation database.
-        private static void NormalizeAutoGeneratedRecipeText(RecipeDef recipe)
+        private static void NormalizeAutoGeneratedRecipeText(RecipeDef recipe, HashSet<string> translatedFields)
         {
             if (recipe == null || recipe.products == null || recipe.products.Count == 0) return;
+
+            bool normalizeLabel = !translatedFields.Contains(recipe.defName + ".label") &&
+                ShouldNormalizeAutoGeneratedRecipeLabel(recipe);
+            bool normalizeJobString = !translatedFields.Contains(recipe.defName + ".jobString") &&
+                ShouldNormalizeAutoGeneratedRecipeJobString(recipe);
+            if (!normalizeLabel && !normalizeJobString) return;
 
             ThingDef productDef = recipe.products[0].thingDef;
             if (productDef == null || string.IsNullOrWhiteSpace(productDef.label)) return;
             string translatedProductLabel = ResolveTranslatedRecipeProductLabel(productDef);
             if (string.IsNullOrWhiteSpace(translatedProductLabel)) return;
-            bool normalizeLabel = ShouldNormalizeAutoGeneratedRecipeLabel(recipe);
-            bool normalizeJobString = ShouldNormalizeAutoGeneratedRecipeJobString(recipe);
-            if (!normalizeLabel && !normalizeJobString) return;
 
             string verb = GetRecipeVerb(recipe);
             if (string.IsNullOrWhiteSpace(verb)) return;

@@ -211,7 +211,9 @@ namespace AutoTranslator_Core.LegacyInterception
                 {
                     AutoTranslatorMod.Settings.SetUiTranslationModBlacklisted(packageId, !blocked);
                     LoadedModManager.GetMod<AutoTranslatorMod>()?.WriteSettings();
-                    if (blocked) TranslateModEntries(packageId);
+                    if (blocked && UIInterceptionModeController.LegacyEnabled &&
+                        AutoTranslatorMod.Settings.EnableUINewTranslation)
+                        TranslateModEntries(packageId);
                 }
             }
 
@@ -244,11 +246,10 @@ namespace AutoTranslator_Core.LegacyInterception
 
         private static bool DrawTranslationToggle(Rect row, string offLabel, string onLabel, bool active, string tooltip)
         {
-            float width = Mathf.Max(WorkflowUiStyle.ButtonWidth(offLabel), WorkflowUiStyle.ButtonWidth(onLabel));
+            float width = Mathf.Max(WorkflowUiStyle.ToggleButtonWidth(offLabel), WorkflowUiStyle.ToggleButtonWidth(onLabel));
             Rect button = new Rect(row.x, row.y, Mathf.Min(row.width, width), row.height);
             TooltipHandler.TipRegion(button, tooltip);
-            return WorkflowUiStyle.Button(button, active ? onLabel : offLabel,
-                labelColor: active ? Color.white : WorkflowUiStyle.MutedText);
+            return WorkflowUiStyle.ToggleButton(button, active ? onLabel : offLabel, active);
         }
 
         private async void TranslateSelectedEntry()

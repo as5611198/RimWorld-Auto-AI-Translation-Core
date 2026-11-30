@@ -36,7 +36,7 @@
   <ATC_UIManager_IgnoreEntryTip>Affects this entry only. Ignoring it removes its saved translation. Click again to stop ignoring it.</ATC_UIManager_IgnoreEntryTip>
   <ATC_UIManager_BlockMod>Turn off UI translation for this mod</ATC_UIManager_BlockMod>
   <ATC_UIManager_ModBlocked>UI translation off for this mod</ATC_UIManager_ModBlocked>
-  <ATC_UIManager_BlockModTip>Skip this mod's buttons, menus, and tooltips in UI interception. Turning it back on restores saved translations and translates remaining recorded text.</ATC_UIManager_BlockModTip>
+  <ATC_UIManager_BlockModTip>Skip this mod's buttons, menus, and tooltips. With UI interception on, turning this setting back on restores saved translations. Remaining recorded text is translated only when automatic translation of new text is also on.</ATC_UIManager_BlockModTip>
   <ATC_UIManager_Save>Save translation</ATC_UIManager_Save>
   <ATC_UIManager_Reset>Remove translation</ATC_UIManager_Reset>
   <ATC_UIManager_Saved>UI translation saved and refreshed.</ATC_UIManager_Saved>

@@ -81,6 +81,19 @@ namespace AutoTranslator_Core
             return tradCount > 0;
         }
 
+        internal static bool LooksLikeTargetChineseSource(string text, TargetLanguage targetLang)
+        {
+            if (targetLang != TargetLanguage.Simplified && targetLang != TargetLanguage.Traditional)
+                return false;
+
+            const int minimumHanPercentage = 60;
+            string sample = NormalizeLanguageSample(text);
+            CountScripts(sample, out int hanCount, out int kanaCount, out _, out _, out _, out int letterCount);
+            return letterCount > 0 && kanaCount == 0 &&
+                hanCount * 100L >= letterCount * (long)minimumHanPercentage &&
+                !HasWrongChineseVariant(sample, targetLang);
+        }
+
         // 這個方法負責清理並標準化 ChineseVariant 內容。
         // EN: This method cleans and normalizes chinese variant.
         public static string NormalizeChineseVariant(string text, TargetLanguage targetLang)

@@ -1,5 +1,8 @@
 using System;
+using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Threading;
+using System.Threading.Tasks;
 using AutoTranslator_Core.TargetedHardcodedUi;
 
 namespace AutoTranslator_Core.Workflow
@@ -30,6 +33,23 @@ namespace AutoTranslator_Core.Workflow
         public WorkflowRunState State { get; internal set; }
         public string ErrorText { get; internal set; } = string.Empty;
         public DateTime CompletedUtc { get; internal set; }
+        internal TimeSpan? AnalysisElapsed { get; set; }
+
+        internal string FormatAnalysisElapsed()
+        {
+            if (!AnalysisElapsed.HasValue) return string.Empty;
+            long seconds = (long)Math.Round(AnalysisElapsed.Value.TotalSeconds);
+            string duration = seconds < 60
+                ? AutoTranslatorMod.WfText($"{seconds} 秒", $"{seconds}s")
+                : AutoTranslatorMod.WfText($"{seconds / 60} 分 {seconds % 60} 秒",
+                    $"{seconds / 60}m {seconds % 60}s");
+            string status = string.Empty;
+            if (State == WorkflowRunState.Failed)
+                status = AutoTranslatorMod.WfText("（失败）", " (failed)");
+            else if (State == WorkflowRunState.Cancelled)
+                status = AutoTranslatorMod.WfText("（已停止）", " (stopped)");
+            return AutoTranslatorMod.WfText("分析总耗时 ", "Total analysis time ") + duration + status;
+        }
 
         public float Progress => TotalUnits <= 0
             ? 0f
@@ -68,10 +88,15 @@ namespace AutoTranslator_Core.Workflow
         private readonly object _sync = new object();
         private WorkflowTaskSnapshot _active;
         private WorkflowTaskSnapshot _lastCompleted;
+        private WorkflowTaskSnapshot _lastCompletedAnalysis;
+        private Task _pendingRuntimeTranslationRefresh;
         private CancellationTokenSource _cancellation;
         private string _lastRuntimeProgressKey = string.Empty;
         private long _lastProgressSequence;
         private long _workbenchDataRevision;
+        private long _startedTimestamp;
+        private readonly ConcurrentQueue<WorkflowAnalysisUpdate> _workbenchAnalysisUpdates =
+            new ConcurrentQueue<WorkflowAnalysisUpdate>();
 
         public static WorkflowTaskCoordinator Instance { get; } = new WorkflowTaskCoordinator();
 
@@ -82,16 +107,37 @@ namespace AutoTranslator_Core.Workflow
             get
             {
                 lock (_sync)
-                    return _active != null || AutoTranslatorScanner.IsMemoryDropBusy ||
+                    return _active != null || _pendingRuntimeTranslationRefresh?.IsCompleted == false ||
+                           AutoTranslatorScanner.IsMemoryDropBusy ||
                            HardcodedUiTargetedPatchManager.IsLoading;
             }
         }
 
         public long WorkbenchDataRevision => Interlocked.Read(ref _workbenchDataRevision);
 
+        internal static bool RequiresWorkbenchRefreshOnCompletion(WorkflowTaskKind kind)
+        {
+            return kind != WorkflowTaskKind.DryRun && kind != WorkflowTaskKind.RuntimeTranslationReload;
+        }
+
+        internal void TrackRuntimeTranslationRefresh(Task refresh)
+        {
+            lock (_sync) _pendingRuntimeTranslationRefresh = refresh;
+        }
+
         public void NotifyWorkbenchDataChanged()
         {
             Interlocked.Increment(ref _workbenchDataRevision);
+        }
+
+        internal void PublishWorkbenchAnalysisUpdate(WorkflowAnalysisUpdate update)
+        {
+            _workbenchAnalysisUpdates.Enqueue(update);
+        }
+
+        internal bool TryTakeWorkbenchAnalysisUpdate(out WorkflowAnalysisUpdate update)
+        {
+            return _workbenchAnalysisUpdates.TryDequeue(out update);
         }
 
         public WorkflowTaskSnapshot Current
@@ -134,6 +180,13 @@ namespace AutoTranslator_Core.Workflow
             get { lock (_sync) return Clone(_lastCompleted, false); }
         }
 
+        internal string GetLastAnalysisElapsedText()
+        {
+            WorkflowTaskSnapshot analysis;
+            lock (_sync) analysis = _lastCompletedAnalysis;
+            return analysis?.FormatAnalysisElapsed() ?? string.Empty;
+        }
+
         public void MarkTerminal(Guid runId, WorkflowRunState state, string errorText = "")
         {
             lock (_sync)
@@ -153,6 +206,7 @@ namespace AutoTranslator_Core.Workflow
                 bool memoryDropBusy = AutoTranslatorScanner.IsMemoryDropBusy;
                 bool dllReloadBusy = HardcodedUiTargetedPatchManager.IsLoading;
                 if (_active != null || AutoTranslatorSettings.LegacyPipelineIsRunning ||
+                    _pendingRuntimeTranslationRefresh?.IsCompleted == false ||
                     memoryDropBusy || dllReloadBusy)
                 {
                     AutoTranslatorSettings.AddDebugLog(
@@ -165,6 +219,7 @@ namespace AutoTranslator_Core.Workflow
 
                 Guid runId = Guid.NewGuid();
                 _cancellation = new CancellationTokenSource();
+                _startedTimestamp = Stopwatch.GetTimestamp();
                 _active = new WorkflowTaskSnapshot
                 {
                     IsBusy = true,
@@ -261,22 +316,36 @@ namespace AutoTranslator_Core.Workflow
             string runtimeMessage,
             string debugMessage)
         {
+            ReportStage(currentMod, detail, runtimeMessage, debugMessage, resultSaved: false);
+        }
+
+        internal void ReportStage(
+            string currentMod,
+            string detail,
+            string runtimeMessage,
+            string debugMessage,
+            bool resultSaved)
+        {
             lock (_sync)
             {
                 if (_active == null) return;
-                _active.CurrentMod = currentMod ?? string.Empty;
-                _active.Detail = detail ?? string.Empty;
+                if (!_active.IsConcurrentStage)
+                    _active.CurrentMod = currentMod ?? string.Empty;
+                _active.Detail = _active.IsConcurrentStage && !string.IsNullOrWhiteSpace(currentMod)
+                    ? currentMod + " · " + detail
+                    : detail ?? string.Empty;
                 _active.LastUpdatedUtc = DateTime.UtcNow;
             }
             if (!string.IsNullOrWhiteSpace(runtimeMessage))
-                AutoTranslatorSettings.AddLog(runtimeMessage);
+                AutoTranslatorSettings.AddLog(runtimeMessage, resultSaved);
             if (!string.IsNullOrWhiteSpace(debugMessage))
                 AutoTranslatorSettings.AddDebugLog(debugMessage);
         }
 
         internal void Complete(Guid runId)
         {
-            CancellationTokenSource toDispose = null;
+            CancellationTokenSource toDispose;
+            WorkflowTaskSnapshot completed;
             lock (_sync)
             {
                 if (_active == null || _active.RunId != runId) return;
@@ -285,14 +354,25 @@ namespace AutoTranslator_Core.Workflow
                     _active.State = WorkflowRunState.Completed;
                     _active.CompletedUtc = DateTime.UtcNow;
                 }
-                _lastCompleted = Clone(_active, false);
+                if (_active.Kind == WorkflowTaskKind.AnalysisBatch ||
+                    _active.Kind == WorkflowTaskKind.XmlAnalysis ||
+                    _active.Kind == WorkflowTaskKind.DllAnalysis)
+                {
+                    _active.AnalysisElapsed = TimeSpan.FromSeconds(
+                        (Stopwatch.GetTimestamp() - _startedTimestamp) / (double)Stopwatch.Frequency);
+                }
+                completed = _lastCompleted = Clone(_active, false);
+                if (completed.AnalysisElapsed.HasValue) _lastCompletedAnalysis = completed;
+                while (_workbenchAnalysisUpdates.TryDequeue(out _)) { }
                 _active = null;
                 _lastRuntimeProgressKey = string.Empty;
                 _lastProgressSequence = 0L;
                 toDispose = _cancellation;
                 _cancellation = null;
             }
-            if (toDispose != null) toDispose.Dispose();
+            toDispose?.Dispose();
+            if (completed.AnalysisElapsed.HasValue)
+                AutoTranslatorSettings.AddLog(completed.FormatAnalysisElapsed());
             AutoTranslatorSettings.AddDebugLog("workflow.complete run=" + runId.ToString("N"));
         }
 
@@ -314,7 +394,8 @@ namespace AutoTranslator_Core.Workflow
                 Detail = source.Detail, SubCompletedUnits = source.SubCompletedUnits,
                 SubTotalUnits = source.SubTotalUnits, SubProgressRatio = source.SubProgressRatio,
                 LastUpdatedUtc = source.LastUpdatedUtc,
-                State = source.State, ErrorText = source.ErrorText, CompletedUtc = source.CompletedUtc
+                State = source.State, ErrorText = source.ErrorText, CompletedUtc = source.CompletedUtc,
+                AnalysisElapsed = source.AnalysisElapsed
             };
         }
 

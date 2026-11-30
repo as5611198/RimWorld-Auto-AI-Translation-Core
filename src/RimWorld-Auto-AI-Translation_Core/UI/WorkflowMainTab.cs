@@ -51,6 +51,9 @@ namespace AutoTranslator_Core
 
         private static Task<WorkflowUiLoadResult> _workflowUiLoadTask;
         private static WorkflowWorkbenchSnapshot _workflowUiSnapshot;
+        private static DryRunReport _workflowLatestCompletedDryRun;
+        private static DryRunReport LatestWorkflowDryRun =>
+            _workflowLatestCompletedDryRun ?? _workflowUiSnapshot?.LatestDryRun;
         private static WorkflowConfiguration _workflowUiConfiguration;
         private static string _workflowUiLoadError = string.Empty;
         private static string _workflowModSearch = string.Empty;
@@ -81,33 +84,39 @@ namespace AutoTranslator_Core
         private static int _workflowModMetadataVersion;
         private static Vector2 _workflowModScroll = Vector2.zero;
         private static WorkflowInspectorMode _workflowInspectorMode;
+        private static (int Warnings, int Errors, int SavedResults) _workflowSeenLogRevisions;
         private static WorkflowModSortField _workflowModSortField = WorkflowModSortField.ModName;
         private static bool _workflowModSortAscending = true;
         private static bool _workflowForceAnalysis;
         private static bool _workflowOperationCompletionPendingRefresh;
         private static bool _workflowUiPreviouslyBusy;
-        private static Guid _workflowLastCollapsedCompletionRunId;
+        private static Guid _workflowLastCompletionRunId;
         private static int _workflowUiLoadedModSnapshotVersion = -1;
         private static long _workflowUiLoadedDataRevision = -1;
+        private static bool _workflowUiIncludesDll;
+        private static Dictionary<string, WorkflowModSummary> _workflowUiSummariesByMod;
         private static bool _expiredDataPreviewLoading;
         private static int _workflowLastDrawFrame = -1;
 
         private void DrawMainTab(Listing_Standard listing, Rect viewRect)
         {
             int currentFrame = Time.frameCount;
-            if (_workflowLastDrawFrame < 0 || currentFrame > _workflowLastDrawFrame + 1)
+            if (_workflowUiLoadTask == null && !string.IsNullOrEmpty(_workflowUiLoadError) &&
+                (_workflowLastDrawFrame < 0 || currentFrame > _workflowLastDrawFrame + 1))
                 _workflowOperationCompletionPendingRefresh = true;
             _workflowLastDrawFrame = currentFrame;
             if (_workflowSelectionGestureActive && !Input.GetMouseButton(0))
                 EndWorkflowSelectionGesture();
             UpdateWorkflowUiReadModel();
-            float height = Mathf.Max(540f, viewRect.height - listing.CurHeight - 4f);
+            RevealWorkflowInspectorForNewLogs();
+            float minimumHeight = viewRect.width < 540f ? 540f : 502f;
+            float height = Mathf.Max(minimumHeight, viewRect.height - listing.CurHeight - 4f);
             Rect full = listing.GetRect(height);
             float y = full.y;
 
-            Rect toolbar = new Rect(full.x, y, full.width, 30f);
+            Rect toolbar = new Rect(full.x, y, full.width, full.width < 540f ? 64f : 30f);
             DrawWorkflowToolbar(toolbar);
-            y += 34f;
+            y = toolbar.yMax + 4f;
 
             Rect selectionSummary = new Rect(full.x, y, full.width, 24f);
             DrawWorkflowSelectionSummary(selectionSummary);
@@ -117,13 +126,13 @@ namespace AutoTranslator_Core
             bool anyTask = task.IsBusy || WorkflowTaskCoordinator.Instance.IsBusy ||
                            AutoTranslatorSettings.LegacyPipelineIsRunning;
             float inspectorHeight = anyTask
-                ? (_workflowInspectorMode == WorkflowInspectorMode.Collapsed ? 116f : 178f)
-                : (_workflowInspectorMode == WorkflowInspectorMode.Collapsed ? 25f : 132f);
+                ? (_workflowInspectorMode == WorkflowInspectorMode.Collapsed ? 123f : 178f)
+                : (_workflowInspectorMode == WorkflowInspectorMode.Collapsed ? 34f : 132f);
             float optionsHeight = GetWorkflowOptionsHeight(full.width);
             const float actionsHeight = 31f;
             const float lowerGaps = 12f;
             float listHeight = Mathf.Max(
-                245f,
+                150f,
                 full.yMax - y - inspectorHeight - optionsHeight - actionsHeight - lowerGaps);
 
             DrawWorkflowModList(new Rect(full.x, y, full.width, listHeight));
@@ -144,21 +153,41 @@ namespace AutoTranslator_Core
         private void DrawWorkflowToolbar(Rect rect)
         {
             float gap = rect.width < 850f ? 3f : 7f;
+            bool split = rect.height > 30f;
+            const float rowHeight = 30f;
             float available = rect.width - gap * 5f;
-            float searchWidth = available * 0.31f;
-            float scopeWidth = available * 0.19f;
-            float filterWidth = available * 0.21f;
-            float actionWidth = (available - searchWidth - scopeWidth - filterWidth) / 3f;
-            Rect searchGroupRect = new Rect(rect.x, rect.y, searchWidth, rect.height);
+            string scopeLabel = GetWorkflowScopeLabel();
+            string filterLabel = WfText("分析状态", "Analysis");
+            string filterValue = GetWorkflowFilterLabel();
+            string refreshLabel = WfText("刷新状态", "Refresh");
+            string reloadLabel = WfText("热重载", "Hot reload");
+            string manageLabel = WfText("管理", "Manage");
+            float filterLabelWidth = GetWorkflowOptionCaptionWidth(filterLabel);
+            float filterWidth = filterLabelWidth + WorkflowUiStyle.ButtonWidth(filterValue + "  ▾", GameFont.Tiny);
+            float refreshWidth = WorkflowUiStyle.ButtonWidth(refreshLabel);
+            float reloadWidth = WorkflowUiStyle.ButtonWidth(reloadLabel);
+            float manageWidth = WorkflowUiStyle.ButtonWidth(manageLabel);
+            float scopeWidth = Mathf.Clamp(available - filterWidth - refreshWidth - reloadWidth - manageWidth - 124f,
+                0f, WorkflowUiStyle.ButtonWidth(scopeLabel, GameFont.Tiny));
+            float searchWidth = available - scopeWidth - filterWidth - refreshWidth - reloadWidth - manageWidth;
+            if (split)
+            {
+                scopeWidth = Mathf.Min(rect.width * 0.45f, WorkflowUiStyle.ButtonWidth(scopeLabel, GameFont.Tiny));
+                searchWidth = rect.width - scopeWidth - gap;
+            }
+            Rect searchGroupRect = new Rect(rect.x, rect.y, searchWidth, rowHeight);
             Rect searchIconRect = new Rect(searchGroupRect.x, searchGroupRect.y, 27f, searchGroupRect.height);
             Rect searchRect = new Rect(searchIconRect.xMax + 3f, searchGroupRect.y,
                 searchGroupRect.width - searchIconRect.width - 3f, searchGroupRect.height);
-            Rect scopeRect = new Rect(searchRect.xMax + gap, rect.y, scopeWidth, rect.height);
-            Rect filterRect = new Rect(scopeRect.xMax + gap, rect.y, filterWidth, rect.height);
-            Rect refreshRect = new Rect(filterRect.xMax + gap, rect.y, actionWidth, rect.height);
-            Rect hotReloadRect = new Rect(refreshRect.xMax + gap, rect.y, actionWidth, rect.height);
-            Rect manageRect = new Rect(hotReloadRect.xMax + gap, rect.y,
-                rect.xMax - hotReloadRect.xMax - gap, rect.height);
+            Rect scopeRect = new Rect(searchRect.xMax + gap, rect.y, scopeWidth, rowHeight);
+            float actionY = split ? rect.y + 34f : rect.y;
+            float filterX = split ? rect.x : scopeRect.xMax + gap;
+            if (split)
+                filterWidth = Mathf.Min(filterWidth, rect.width - refreshWidth - reloadWidth - manageWidth - gap * 3f);
+            Rect filterRect = new Rect(filterX, actionY, filterWidth, rowHeight);
+            Rect refreshRect = new Rect(filterRect.xMax + gap, actionY, refreshWidth, rowHeight);
+            Rect hotReloadRect = new Rect(refreshRect.xMax + gap, actionY, reloadWidth, rowHeight);
+            Rect manageRect = new Rect(hotReloadRect.xMax + gap, actionY, manageWidth, rowHeight);
 
             Text.Font = GameFont.Medium;
             Text.Anchor = TextAnchor.MiddleCenter;
@@ -175,22 +204,21 @@ namespace AutoTranslator_Core
             }
             TooltipHandler.TipRegion(searchGroupRect, WfText("搜索 Mod 名称或 Package ID", "Search mod name or package ID"));
 
-            Text.Anchor = TextAnchor.MiddleCenter;
             GUI.color = WorkflowUiStyle.MutedText;
-            Widgets.Label(scopeRect, GetWorkflowScopeLabel());
+            WorkflowUiStyle.SingleLineLabel(scopeRect, scopeLabel, GameFont.Tiny, TextAnchor.MiddleCenter);
+            if (scopeRect.width > 0f) TooltipHandler.TipRegion(scopeRect, scopeLabel);
             GUI.color = Color.white;
-            Text.Anchor = TextAnchor.UpperLeft;
-            if (WorkflowUiStyle.LabeledDropdown(filterRect, WfText("分析状态", "Analysis"),
-                    GetWorkflowFilterLabel(), 80f, font: GameFont.Tiny))
+            if (WorkflowUiStyle.LabeledDropdown(filterRect, filterLabel, filterValue, filterLabelWidth,
+                    font: GameFont.Tiny))
                 OpenWorkflowFilterMenu();
-            TooltipHandler.TipRegion(filterRect, WfText("分析状态：", "Analysis status: ") + GetWorkflowFilterLabel());
+            TooltipHandler.TipRegion(filterRect, filterValue);
             bool busy = WorkflowTaskCoordinator.Instance.IsBusy || AutoTranslatorSettings.LegacyPipelineIsRunning;
-            if (WorkflowUiStyle.Button(refreshRect, WfText("刷新状态", "Refresh"),
+            if (WorkflowUiStyle.Button(refreshRect, refreshLabel,
                     WorkflowButtonStyle.Quiet, !busy))
                 StartWorkflowOperation(
                     backend => backend.RunManualTranslationStateRefreshAsync(),
                     WfText("刷新翻译状态", "Refresh translation state"));
-            if (WorkflowUiStyle.Button(hotReloadRect, WfText("热重载", "Hot reload"),
+            if (WorkflowUiStyle.Button(hotReloadRect, reloadLabel,
                     WorkflowButtonStyle.Warning, !busy))
                 StartWorkflowOperation(
                     backend => backend.RunRuntimeTranslationReloadAsync(),
@@ -198,7 +226,7 @@ namespace AutoTranslator_Core
             TooltipHandler.TipRegion(hotReloadRect, WfText(
                 "先根据数据库中的已保存结果重建缺失或不一致的 XML／DLL 输出文件，再重新加载到游戏。\n不需要勾选 Mod，不会重新分析，也不会调用 AI。",
                 "Rebuild missing or inconsistent XML/DLL output files from saved database results, then reload them into the game.\nNo Mod selection, analysis, or AI call is required."));
-            if (WorkflowUiStyle.Button(manageRect, WfText("管理", "Manage")))
+            if (WorkflowUiStyle.Button(manageRect, manageLabel))
                 OpenWorkflowManagementMenu();
         }
 
@@ -217,7 +245,12 @@ namespace AutoTranslator_Core
             bool busy = WorkflowTaskCoordinator.Instance.IsBusy || AutoTranslatorSettings.LegacyPipelineIsRunning;
             Text.Font = GameFont.Tiny;
             float gap = rect.width < 850f ? 3f : 6f;
-            float buttonWidth = rect.width < 850f ? 88f : 126f;
+            string selectLabel = WfText("全选", "Select all");
+            string invertLabel = WfText("反选", "Invert");
+            string clearLabel = WfText("清空", "Clear");
+            float buttonWidth = Mathf.Max(WorkflowUiStyle.ButtonWidth(selectLabel, GameFont.Tiny),
+                Mathf.Max(WorkflowUiStyle.ButtonWidth(invertLabel, GameFont.Tiny),
+                    WorkflowUiStyle.ButtonWidth(clearLabel, GameFont.Tiny)));
             Rect clearRect = new Rect(rect.xMax - buttonWidth - 5f, rect.y + 2f, buttonWidth, 20f);
             Rect invertRect = new Rect(clearRect.x - gap - buttonWidth, rect.y + 2f, buttonWidth, 20f);
             Rect selectRect = new Rect(invertRect.x - gap - buttonWidth, rect.y + 2f, buttonWidth, 20f);
@@ -231,20 +264,24 @@ namespace AutoTranslator_Core
                 Mathf.Max(20f, selectRect.x - rect.x - 15f), rect.height - 4f), countText);
             GUI.color = Color.white;
             if (WorkflowUiStyle.Button(selectRect,
-                    WfText("全选筛选结果", "Select filtered"), WorkflowButtonStyle.Quiet, !busy, GameFont.Tiny))
+                    selectLabel, WorkflowButtonStyle.Quiet,
+                    !busy && filtered.Any(mod => !_workflowSelectedModIdentities.Contains(mod.ModIdentity)), GameFont.Tiny))
                 foreach (WorkflowModSummary mod in filtered)
                     _workflowSelectedModIdentities.Add(mod.ModIdentity);
             if (WorkflowUiStyle.Button(invertRect,
-                    WfText("反选筛选结果", "Invert filtered"), WorkflowButtonStyle.Quiet, !busy, GameFont.Tiny))
+                    invertLabel, WorkflowButtonStyle.Quiet, !busy && filtered.Count > 0, GameFont.Tiny))
                 foreach (WorkflowModSummary mod in filtered)
                     if (!_workflowSelectedModIdentities.Remove(mod.ModIdentity))
                         _workflowSelectedModIdentities.Add(mod.ModIdentity);
-            if (WorkflowUiStyle.Button(clearRect, WfText("清空选择", "Clear"),
+            if (WorkflowUiStyle.Button(clearRect, clearLabel,
                     WorkflowButtonStyle.Quiet, selected.Count > 0 && !busy, GameFont.Tiny))
             {
                 _workflowSelectedModIdentities.Clear();
                 EndWorkflowSelectionGesture();
             }
+            TooltipHandler.TipRegion(selectRect, WfText("选中当前筛选结果。", "Select all filtered mods."));
+            TooltipHandler.TipRegion(invertRect, WfText("反转当前筛选结果的勾选。", "Invert selection for filtered mods."));
+            TooltipHandler.TipRegion(clearRect, WfText("取消所有勾选。", "Clear all selections."));
             Text.Font = GameFont.Small;
         }
 
@@ -350,7 +387,7 @@ namespace AutoTranslator_Core
                     ? WfText("当前正序；点击切换为逆序", "Ascending; click for descending")
                     : WfText("当前逆序；点击切换为正序", "Descending; click for ascending"))
                 : WfText("点击使用此列排序", "Sort by this column"));
-            if (!Widgets.ButtonInvisible(iconRect)) return;
+            if (!Widgets.ButtonInvisible(rect)) return;
             if (selected)
             {
                 _workflowModSortAscending = !_workflowModSortAscending;
@@ -697,32 +734,33 @@ namespace AutoTranslator_Core
         {
             Widgets.DrawBoxSolid(rect, WorkflowUiStyle.RaisedPanel);
             WorkflowUiStyle.DrawBorder(rect, new Color(0.28f, 0.31f, 0.33f));
-            if (!anyTask && _workflowInspectorMode == WorkflowInspectorMode.Collapsed)
+            bool expanded = _workflowInspectorMode != WorkflowInspectorMode.Collapsed;
+            Rect logButton = expanded ? default(Rect) : DrawWorkflowLogButton(rect);
+            if (!anyTask && !expanded)
             {
-                Text.Font = GameFont.Tiny;
-                Widgets.Label(new Rect(rect.x + 7f, rect.y + 3f, rect.width - 110f, 19f),
-                    WfText("当前无任务", "No active task"));
-                if (WorkflowUiStyle.Button(new Rect(rect.xMax - 101f, rect.y + 2f, 95f, 21f),
-                        WfText("任务／日志 ▸", "Task / logs ▸"), WorkflowButtonStyle.Link, true, GameFont.Tiny))
-                    _workflowInspectorMode = WorkflowInspectorMode.TaskDetail;
-                Text.Font = GameFont.Small;
+                string analysisElapsed = WorkflowTaskCoordinator.Instance.LastCompleted.FormatAnalysisElapsed();
+                WorkflowUiStyle.SingleLineLabel(
+                    new Rect(rect.x + 7f, logButton.y, logButton.x - rect.x - 14f, logButton.height),
+                    string.IsNullOrEmpty(analysisElapsed) ? WfText("当前无任务", "No active task") : analysisElapsed,
+                    GameFont.Tiny);
                 return;
             }
             if (!anyTask)
             {
-                DrawWorkflowInspectorOutput(rect.ContractedBy(6f), task, true);
+                DrawWorkflowInspectorOutput(rect.ContractedBy(6f), task);
                 return;
             }
 
-            bool expanded = _workflowInspectorMode != WorkflowInspectorMode.Collapsed;
             float leftWidth = expanded ? rect.width * 0.4f : rect.width;
             Rect left = new Rect(rect.x + 6f, rect.y + 5f, leftWidth - 12f, rect.height - 10f);
             Rect right = new Rect(rect.x + leftWidth, rect.y, rect.width - leftWidth, rect.height);
             if (task.IsBusy && task.Kind == WorkflowTaskKind.HistoricalDataMigration)
             {
-                Widgets.Label(left, WfText("迁移历史数据（不预扫总数）", "Historical migration (no pre-count)") +
+                Rect messageArea = left;
+                if (!expanded) messageArea.xMax = Mathf.Max(left.x, logButton.x - 6f);
+                Widgets.Label(messageArea, WfText("迁移历史数据（不预扫总数）", "Historical migration (no pre-count)") +
                     "\n" + task.CurrentMod + "\n" + task.Detail);
-                if (expanded) DrawWorkflowInspectorOutput(right.ContractedBy(6f), task, false);
+                if (expanded) DrawWorkflowInspectorOutput(right.ContractedBy(6f), task);
                 return;
             }
             string name = task.IsBusy ? task.DisplayName : Settings.CurrentTaskName;
@@ -759,21 +797,17 @@ namespace AutoTranslator_Core
             }
 
             Text.Font = GameFont.Tiny;
-            Widgets.Label(new Rect(left.x, left.y, left.width - 82f, 18f),
+            float titleOffset = expanded ? 0f : 7f;
+            float titleWidth = expanded ? left.width : logButton.x - left.x - 6f;
+            WorkflowUiStyle.SingleLineLabel(new Rect(left.x, left.y, titleWidth, 18f + titleOffset),
                 WfText("后台任务：", "Background task: ") + name +
-                (string.IsNullOrWhiteSpace(current) ? string.Empty : "　·　" + current));
-            Rect expandButton = new Rect(left.xMax - 75f, left.y - 2f, 75f, 21f);
-            if (WorkflowUiStyle.Button(expandButton,
-                    expanded ? WfText("收起", "Collapse") : WfText("展开", "Expand"),
-                    WorkflowButtonStyle.Link, true, GameFont.Tiny))
-                _workflowInspectorMode = expanded
-                    ? WorkflowInspectorMode.Collapsed
-                    : WorkflowInspectorMode.TaskDetail;
-            Rect bar = new Rect(left.x, left.y + 21f, left.width, 24f);
+                (string.IsNullOrWhiteSpace(current) ? string.Empty : "　·　" + current),
+                GameFont.Tiny);
+            Rect bar = new Rect(left.x, left.y + 21f + titleOffset, left.width, 24f);
             Widgets.FillableBar(bar, progress);
             Widgets.DrawBox(bar, 1);
             DrawOutlinedProgressLabel(bar.ContractedBy(2f), progressText, GameFont.Tiny);
-            Rect subBar = new Rect(left.x, left.y + 50f, left.width, 20f);
+            Rect subBar = new Rect(left.x, left.y + 50f + titleOffset, left.width, 20f);
             bool hasSubProgress = task.IsBusy &&
                                   (task.SubTotalUnits > 0 || task.SubProgressRatio >= 0d);
             float subProgress = hasSubProgress ? task.SubProgress : 0f;
@@ -781,9 +815,11 @@ namespace AutoTranslator_Core
             {
                 Widgets.FillableBar(subBar, subProgress);
                 Widgets.DrawBox(subBar, 1);
-                string subProgressText = WfText(
-                    task.IsConcurrentStage ? "本阶段综合进度：" : "当前 Mod 进度：",
-                    task.IsConcurrentStage ? "Stage aggregate progress: " : "Current mod progress: ");
+                string subProgressText = task.Kind == WorkflowTaskKind.RuntimeTranslationReload
+                    ? WfText("已处理译文：", "Translations processed: ")
+                    : WfText(
+                        task.IsConcurrentStage ? "本阶段综合进度：" : "当前 Mod 进度：",
+                        task.IsConcurrentStage ? "Stage aggregate progress: " : "Current mod progress: ");
                 if (task.SubTotalUnits > 0)
                     subProgressText += task.SubCompletedUnits.ToString("N0") + " / " +
                                        task.SubTotalUnits.ToString("N0") + "  ·  ";
@@ -800,7 +836,7 @@ namespace AutoTranslator_Core
             if (hasSubProgress)
             {
                 GUI.color = WorkflowUiStyle.MutedText;
-                Widgets.Label(new Rect(left.x, left.y + 73f, left.width, 18f), detail ?? string.Empty);
+                Widgets.Label(new Rect(left.x, left.y + 73f + titleOffset, left.width, 18f), detail ?? string.Empty);
                 GUI.color = Color.white;
             }
             GUI.color = Color.grey;
@@ -812,46 +848,109 @@ namespace AutoTranslator_Core
                       : WfText("　·　最近更新 ", "  ·  Last update ") +
                         FormatWorkflowAge(DateTime.UtcNow - task.LastUpdatedUtc))
                 : string.Empty;
-            Widgets.Label(new Rect(left.x, left.y + 93f, left.width, 16f), elapsed);
+            Widgets.Label(new Rect(left.x, left.y + 93f + titleOffset, left.width, 16f), elapsed);
             GUI.color = Color.white;
             Text.Font = GameFont.Small;
 
             if (expanded)
             {
                 Widgets.DrawLineVertical(right.x, right.y, right.height);
-                DrawWorkflowInspectorOutput(right.ContractedBy(6f), task, true);
+                DrawWorkflowInspectorOutput(right.ContractedBy(6f), task);
             }
         }
 
-        private void DrawWorkflowInspectorOutput(Rect rect, WorkflowTaskSnapshot task, bool showCollapse)
+        private static Rect DrawWorkflowLogButton(Rect panel)
         {
-            Rect header = new Rect(rect.x, rect.y, rect.width, 22f);
-            Text.Font = GameFont.Tiny;
-            float tabWidth = 72f;
-            DrawInspectorTab(new Rect(header.x, header.y, tabWidth, 21f),
-                WfText("任务详情", "Task"), WorkflowInspectorMode.TaskDetail);
-            DrawInspectorTab(new Rect(header.x + tabWidth + 3f, header.y, tabWidth, 21f),
-                WfText("运行日志", "Runtime"), WorkflowInspectorMode.RuntimeLog);
-            DrawInspectorTab(new Rect(header.x + (tabWidth + 3f) * 2f, header.y, tabWidth, 21f),
-                WfText("警告日志", "Warnings"), WorkflowInspectorMode.WarningLog);
-            DrawInspectorTab(new Rect(header.x + (tabWidth + 3f) * 3f, header.y, tabWidth, 21f),
-                WfText("错误日志", "Errors"), WorkflowInspectorMode.ErrorLog);
-            float collapseX = header.xMax - 62f;
-            if (_workflowInspectorMode == WorkflowInspectorMode.RuntimeLog ||
-                _workflowInspectorMode == WorkflowInspectorMode.WarningLog ||
-                _workflowInspectorMode == WorkflowInspectorMode.ErrorLog)
+            string label = WfText("查看日志", "View logs");
+            float width = Mathf.Max(104f, WorkflowUiStyle.ButtonWidth(label));
+            Rect button = new Rect(panel.xMax - width - 6f, panel.y + 3f, width, 28f);
+            if (WorkflowUiStyle.Button(button, label, WorkflowButtonStyle.Accent))
             {
-                Rect openFile = new Rect(collapseX - 96f, header.y, 92f, 21f);
-                if (WorkflowUiStyle.Button(openFile, WfText("打开日志文件", "Open log file"),
+                lock (AutoTranslatorSettings.logLock)
+                {
+                    _workflowInspectorMode = AutoTranslatorSettings.ErrorLogs.Count > 0
+                        ? WorkflowInspectorMode.ErrorLog
+                        : AutoTranslatorSettings.WarningLogs.Count > 0
+                            ? WorkflowInspectorMode.WarningLog
+                            : WorkflowInspectorMode.RuntimeLog;
+                }
+            }
+            TooltipHandler.TipRegion(button,
+                WfText("查看任务详情、运行日志、警告和错误。", "View task details, activity, warnings, and errors."));
+            return button;
+        }
+
+        private static void RevealWorkflowInspectorForNewLogs()
+        {
+            var revisions = AutoTranslatorSettings.WorkbenchLogRevisions;
+            bool newError = revisions.Errors != _workflowSeenLogRevisions.Errors;
+            bool newWarning = revisions.Warnings != _workflowSeenLogRevisions.Warnings;
+            bool newSave = revisions.SavedResults != _workflowSeenLogRevisions.SavedResults;
+            _workflowSeenLogRevisions = revisions;
+            if ((!newError && !newWarning && !newSave) ||
+                (_workflowInspectorMode != WorkflowInspectorMode.Collapsed &&
+                 _workflowInspectorMode != WorkflowInspectorMode.TaskDetail)) return;
+
+            lock (AutoTranslatorSettings.logLock)
+            {
+                if (newError && AutoTranslatorSettings.ErrorLogs.Count > 0)
+                    _workflowInspectorMode = WorkflowInspectorMode.ErrorLog;
+                else if (newWarning && AutoTranslatorSettings.WarningLogs.Count > 0)
+                    _workflowInspectorMode = WorkflowInspectorMode.WarningLog;
+                else if (newSave && AutoTranslatorSettings.RuntimeLogs.Count > 0)
+                {
+                    _workflowInspectorMode = WorkflowInspectorMode.RuntimeLog;
+                    AutoTranslatorSettings.logScrollPos.y = 99999f;
+                }
+            }
+        }
+
+        private void DrawWorkflowInspectorOutput(Rect rect, WorkflowTaskSnapshot task)
+        {
+            const float gap = 4f;
+            const float rowHeight = 25f;
+            const float rowStep = rowHeight + 3f;
+            Text.Font = GameFont.Tiny;
+            float tabWidth = Mathf.Clamp((rect.width - gap * 3f) / 4f, 0f, 72f);
+            DrawInspectorTab(new Rect(rect.x, rect.y, tabWidth, rowHeight),
+                WfText("任务详情", "Task"), WorkflowInspectorMode.TaskDetail);
+            DrawInspectorTab(new Rect(rect.x + tabWidth + gap, rect.y, tabWidth, rowHeight),
+                WfText("运行日志", "Runtime"), WorkflowInspectorMode.RuntimeLog);
+            DrawInspectorTab(new Rect(rect.x + (tabWidth + gap) * 2f, rect.y, tabWidth, rowHeight),
+                WfText("警告日志", "Warnings"), WorkflowInspectorMode.WarningLog);
+            DrawInspectorTab(new Rect(rect.x + (tabWidth + gap) * 3f, rect.y, tabWidth, rowHeight),
+                WfText("错误日志", "Errors"), WorkflowInspectorMode.ErrorLog);
+
+            bool showLogActions = _workflowInspectorMode != WorkflowInspectorMode.TaskDetail;
+            string copyLabel = showLogActions
+                ? WfText("复制日志", "Copy logs")
+                : WfText("复制详情", "Copy details");
+            string collapseLabel = WfText("收起日志", "Hide logs");
+            float copyWidth = Mathf.Max(84f, WorkflowUiStyle.ButtonWidth(copyLabel));
+            float collapseWidth = WorkflowUiStyle.ButtonWidth(collapseLabel, GameFont.Tiny);
+            float actionLeft = rect.x + (tabWidth + gap) * 4f;
+            float actionRight = rect.xMax;
+            float actionY = rect.y;
+            if (actionRight - actionLeft < copyWidth + gap + collapseWidth)
+            {
+                actionY += rowStep;
+                actionLeft = rect.x;
+            }
+
+            Rect collapseButton = NextActionRect(collapseWidth);
+            Rect copyButton = NextActionRect(copyWidth);
+            bool hasCurrentLog = false;
+            if (showLogActions)
+            {
+                string openFileLabel = WfText("打开日志文件", "Open log file");
+                Rect openFile = NextActionRect(WorkflowUiStyle.ButtonWidth(openFileLabel, GameFont.Tiny));
+                if (WorkflowUiStyle.Button(openFile, openFileLabel,
                         WorkflowButtonStyle.Link, true, GameFont.Tiny)) OpenWorkflowLogFile();
-                Rect copyButton = new Rect(openFile.x - 55f, header.y, 51f, 21f);
-                DrawWorkflowCopyButton(
-                    copyButton, task);
-                bool hasCurrentLog;
                 lock (AutoTranslatorSettings.logLock)
                     hasCurrentLog = GetCurrentWorkflowLogList().Count > 0;
-                Rect clearButton = new Rect(copyButton.x - 55f, header.y, 51f, 21f);
-                if (WorkflowUiStyle.Button(clearButton, WfText("清空", "Clear"),
+                string clearLabel = WfText("清空", "Clear");
+                Rect clearButton = NextActionRect(WorkflowUiStyle.ButtonWidth(clearLabel, GameFont.Tiny));
+                if (WorkflowUiStyle.Button(clearButton, clearLabel,
                         WorkflowButtonStyle.Link, hasCurrentLog, GameFont.Tiny))
                     AutoTranslatorSettings.ClearCurrentDisplayedLog(
                         _workflowInspectorMode == WorkflowInspectorMode.ErrorLog,
@@ -860,15 +959,26 @@ namespace AutoTranslator_Core
                     WfText("仅清空当前界面显示，不删除日志文件。",
                         "Clear only the current on-screen list; the log file is not deleted."));
             }
-            else
-                DrawWorkflowCopyButton(new Rect(collapseX - 55f, header.y, 51f, 21f), task);
-            if (showCollapse && WorkflowUiStyle.Button(
-                    new Rect(collapseX, header.y, 62f, 21f), WfText("收起", "Collapse"),
-                    WorkflowButtonStyle.Link, true, GameFont.Tiny))
+            bool canCopy = showLogActions
+                ? hasCurrentLog
+                : !string.IsNullOrWhiteSpace(BuildWorkflowTaskDetailText(task));
+            DrawWorkflowCopyButton(copyButton, copyLabel, canCopy, task);
+            if (WorkflowUiStyle.Button(
+                    collapseButton, collapseLabel, WorkflowButtonStyle.Quiet, true, GameFont.Tiny))
                 _workflowInspectorMode = WorkflowInspectorMode.Collapsed;
-            Rect body = new Rect(rect.x, header.yMax + 2f, rect.width, rect.yMax - header.yMax - 2f);
+
+            float bodyY = actionY + rowStep;
+            Rect body = new Rect(rect.x, bodyY, rect.width, Mathf.Max(0f, rect.yMax - bodyY));
             if (_workflowInspectorMode == WorkflowInspectorMode.RuntimeLog)
             {
+                string analysisElapsed = WorkflowTaskCoordinator.Instance.GetLastAnalysisElapsedText();
+                if (!string.IsNullOrEmpty(analysisElapsed))
+                {
+                    float summaryHeight = Text.LineHeight + 4f;
+                    WorkflowUiStyle.SingleLineLabel(new Rect(body.x, body.y, body.width, summaryHeight),
+                        analysisElapsed, GameFont.Tiny);
+                    body.yMin += summaryHeight;
+                }
                 DrawLogView(body, AutoTranslatorSettings.RuntimeLogs,
                     ref AutoTranslatorSettings.logScrollPos, _runtimeLogViewCache, false, false);
             }
@@ -887,6 +997,20 @@ namespace AutoTranslator_Core
                 DrawWorkflowTaskDetail(body, task);
             }
             Text.Font = GameFont.Small;
+
+            Rect NextActionRect(float preferredWidth)
+            {
+                float width = Mathf.Min(preferredWidth, rect.width);
+                if (actionRight - width < actionLeft)
+                {
+                    actionY += rowStep;
+                    actionLeft = rect.x;
+                    actionRight = rect.xMax;
+                }
+                Rect button = new Rect(actionRight - width, actionY, width, rowHeight);
+                actionRight = button.x - gap;
+                return button;
+            }
         }
 
         private static void DrawInspectorTab(Rect rect, string label, WorkflowInspectorMode mode)
@@ -950,10 +1074,12 @@ namespace AutoTranslator_Core
                     : $"Scope: {last.TotalItems} mods  Final step: {last.Detail}";
                 bool appendSeparateError = !usesPerRunResult &&
                                            !string.IsNullOrWhiteSpace(last.ErrorText);
+                string analysisElapsed = last.FormatAnalysisElapsed();
+                if (!string.IsNullOrEmpty(analysisElapsed)) analysisElapsed += "\n";
                 return WfText(
-                    $"当前无任务\n最近任务：{last.DisplayName}\n终态：{last.State}　完成：{last.CompletedUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss}\n{resultLineZh}" +
+                    $"当前无任务\n最近任务：{last.DisplayName}\n终态：{last.State}　完成：{last.CompletedUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss}\n{analysisElapsed}{resultLineZh}" +
                     (appendSeparateError ? "\n错误：" + last.ErrorText : string.Empty),
-                    $"No active task\nLast: {last.DisplayName}\nState: {last.State}  Completed: {last.CompletedUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss}\n{resultLineEn}" +
+                    $"No active task\nLast: {last.DisplayName}\nState: {last.State}  Completed: {last.CompletedUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss}\n{analysisElapsed}{resultLineEn}" +
                     (appendSeparateError ? "\nError: " + last.ErrorText : string.Empty));
             }
             string state = task.IsCancellationRequested
@@ -996,23 +1122,16 @@ namespace AutoTranslator_Core
             lock (AutoTranslatorSettings.logLock)
             {
                 IEnumerable<string> lines = GetCurrentWorkflowLogList();
-                return string.Join("\n", lines.ToList());
+                return BuildVersionLogMessage + "\n" + string.Join("\n", lines);
             }
         }
 
-        private static void DrawWorkflowCopyButton(Rect rect, WorkflowTaskSnapshot task)
+        private static void DrawWorkflowCopyButton(
+            Rect rect, string label, bool canCopy, WorkflowTaskSnapshot task)
         {
-            bool hasContent;
-            if (_workflowInspectorMode == WorkflowInspectorMode.TaskDetail)
-                hasContent = !string.IsNullOrWhiteSpace(BuildWorkflowTaskDetailText(task));
-            else
-            {
-                lock (AutoTranslatorSettings.logLock)
-                    hasContent = GetCurrentWorkflowLogList().Count > 0;
-            }
+            WorkflowButtonStyle style = canCopy ? WorkflowButtonStyle.Accent : WorkflowButtonStyle.Quiet;
             if (!WorkflowUiStyle.Button(
-                    rect, WfText("复制", "Copy"), WorkflowButtonStyle.Link,
-                    hasContent, GameFont.Tiny)) return;
+                    rect, label, style, canCopy)) return;
             string text = GetWorkflowInspectorCopyText(task);
             GUIUtility.systemCopyBuffer = text;
             Messages.Message(
@@ -1060,7 +1179,7 @@ namespace AutoTranslator_Core
                 WorkflowActionGap + WorkflowUiStyle.ToggleButtonWidth(WfText("DLL 分析", "DLL analysis"));
             float remainingWidth = reviewColumn.x - WorkflowActionGap - togglesWidth;
             return remainingWidth < 0f ||
-                (_workflowUiSnapshot?.LatestDryRun != null &&
+                (LatestWorkflowDryRun != null &&
                  remainingWidth - WorkflowActionGap < GetWorkflowOptionCaptionWidth(WfText("详情", "Details")));
         }
 
@@ -1104,7 +1223,7 @@ namespace AutoTranslator_Core
                 ? WfText("DLL 分析已开启；点击关闭。", "DLL analysis is enabled; click to disable.")
                 : WfText("DLL 分析未开启；点击开启。", "DLL analysis is disabled; click to enable."));
 
-            DryRunReport report = _workflowUiSnapshot?.LatestDryRun;
+            DryRunReport report = LatestWorkflowDryRun;
             Rect dryRunRect = extraRow
                 ? GetWorkflowActionColumnRect(scopeRow, WorkflowDryRunActionIndex)
                 : new Rect(dllRect.xMax + gap, toggleRow.y,
@@ -1155,6 +1274,7 @@ namespace AutoTranslator_Core
                 .Distinct(StringComparer.Ordinal)
                 .ToList();
             bool canRun = !busy && selectedMods.Count > 0;
+            bool oneClickReviewEnabled = Settings.EnableOneClickAiReview;
             bool reviewModelReady = AutoTranslatorAPI.HasUsableWorkflowConfiguration(TranslationTaskTier.Standard, review: true);
             bool translationModelReady = AutoTranslatorAPI.HasUsableWorkflowConfiguration(TranslationTaskTier.Bulk);
             string[] labels =
@@ -1164,7 +1284,7 @@ namespace AutoTranslator_Core
                 WfText("AI 复核", "AI review"),
                 WfText("AI 翻译", "AI translate"),
                 WfText("一键翻译", "One-click"),
-                WfText("清除结果…", "Clear results..."),
+                WfText("清除结果…", "Clear…"),
                 WfText("停止", "Stop")
             };
             string[] tooltips =
@@ -1175,7 +1295,9 @@ namespace AutoTranslator_Core
                 WfText("只估算所选 Mod 的 Token，不调用模型。", "Estimate tokens without calling the model."),
                 WfText("使用 AI 复核所选 Mod 的条目分类。", "Use AI to review classifications for selected mods."),
                 WfText("翻译当前需要翻译且尚无有效译文的条目；首次缺少译文状态同步时会自动补一次。", "Translate needed entries without a valid translation; the initial translation-state sync runs automatically when required."),
-                WfText("依次执行分析、AI 复核和 AI 翻译；首次缺少译文状态同步时会在翻译前自动补一次。", "Run analysis, AI review, and AI translation in sequence; the initial translation-state sync runs automatically before translation when required."),
+                oneClickReviewEnabled
+                    ? WfText("依次执行分析、AI 复核和 AI 翻译。", "Run analysis, AI review, and AI translation in sequence.")
+                    : WfText("分析后直接翻译，跳过 AI 复核。", "Translate after analysis, skipping AI review."),
                 WfText("清除所选 Mod 的分类或翻译结果。", "Clear classification or translation results for selected mods."),
                 WfText("请求停止当前后台任务。", "Request cancellation of the current background task.")
             };
@@ -1188,15 +1310,16 @@ namespace AutoTranslator_Core
                       (UIInterceptionModeController.LegacyEnabled && Settings.EnableUINewTranslation &&
                        !AutoTranslatorSettings.IsCancellationRequested)
                     : canRun;
-                bool modelReady = i == 2 ? reviewModelReady
-                    : i == 3 ? translationModelReady
-                    : i == 4 ? reviewModelReady && translationModelReady : true;
+                bool requiresReviewModel = i == 2 || (i == 4 && oneClickReviewEnabled);
+                bool requiresTranslationModel = i == 3 || i == 4;
+                bool modelReady = (!requiresReviewModel || reviewModelReady) &&
+                    (!requiresTranslationModel || translationModelReady);
                 enabled &= modelReady;
                 WorkflowButtonStyle style = i == 4
                     ? WorkflowButtonStyle.Primary
                     : i == 6 ? WorkflowButtonStyle.Stop : WorkflowButtonStyle.Quiet;
                 bool clicked = WorkflowUiStyle.Button(button, labels[i], style, enabled, GameFont.Tiny);
-                bool noReviewModel = !reviewModelReady && (i == 2 || i == 4) &&
+                bool noReviewModel = requiresReviewModel && !reviewModelReady &&
                     AutoTranslatorAPI.HasUsableWorkflowConfiguration(TranslationTaskTier.Standard);
                 TooltipHandler.TipRegion(button, modelReady ? tooltips[i]
                     : noReviewModel
@@ -1227,6 +1350,7 @@ namespace AutoTranslator_Core
                             _workflowForceAnalysis,
                             WorkflowRuntimeSettings.DllWorkflowApplicable &&
                                 (_workflowUiConfiguration?.EnableDllAnalysis ?? false),
+                            oneClickReviewEnabled,
                             _workflowUiConfiguration?.AiReviewScope);
                         break;
                     case 5: OpenWorkflowResultCleanup(selectedModIdentities); break;
@@ -1240,6 +1364,7 @@ namespace AutoTranslator_Core
             IEnumerable<ModMetaData> selectedMods,
             bool forceAnalysis,
             bool dllAnalysisEnabled,
+            bool reviewEnabled,
             AiReviewScope reviewScope)
         {
             List<ModMetaData> frozenSelection = (selectedMods ?? Enumerable.Empty<ModMetaData>())
@@ -1265,7 +1390,8 @@ namespace AutoTranslator_Core
                   " analysis results, processing only missing or stale results.";
             WorkflowExecutionOptions frozenOptions = new WorkflowExecutionOptions
             {
-                TemporaryAiReviewScope = frozenReviewScope
+                OneClickAiReviewEnabled = reviewEnabled,
+                TemporaryAiReviewScope = reviewEnabled ? frozenReviewScope : null
             };
             string forceWarning = forceAnalysis
                 ? "⚠ 当前已开启【强制分析】。已有有效分析结果也会重新生成，处理时间可能明显增加。\n\n"
@@ -1275,27 +1401,34 @@ namespace AutoTranslator_Core
                   "which may significantly increase processing time.\n\n"
                 : string.Empty;
 
+            string reviewStep = reviewEnabled
+                ? "2. AI 复核：按所选范围（" + reviewScopeLabel + "）复核分类，跳过已有结果的条目。\n"
+                : string.Empty;
+            string reviewStepEnglish = reviewEnabled
+                ? "2. AI review: review classifications in the selected scope (" + reviewScopeLabel +
+                  "), skipping entries with saved results.\n"
+                : string.Empty;
+            string translationStepNumber = reviewEnabled ? "3. " : "2. ";
             string message = WfText(
                 forceWarning +
                 "一键翻译将对当前选择的 " + frozenSelection.Count + " 个 Mod 自动依次执行：\n\n" +
                 "1. 分析：" + analysisDescription + "\n" +
-                "2. AI 复核：按照当前复核范围（" + reviewScopeLabel + "）判断条目是否需要翻译；已有 AI 复核结果的条目会跳过。\n" +
-                "3. AI 翻译：翻译需要翻译且尚无有效译文的条目。\n\n" +
+                reviewStep + translationStepNumber + "AI 翻译：翻译需要翻译且尚无有效译文的条目。\n\n" +
+                (reviewEnabled ? string.Empty : "AI 复核已关闭。\n\n") +
                 "若当前语言尚未完成首次译文状态同步，进入 AI 翻译前会自动同步一次；已有同步记录时不会重复执行。\n\n" +
                 "处理时间取决于 Mod 数量、条目数量和网络状况，可能需要较长时间。" +
-                "AI 复核和 AI 翻译会使用已启用的模型接口，并可能产生 Token 用量。\n\n" +
+                "模型请求会产生 Token 用量。\n\n" +
                 "任务开始后可以点击“停止”请求终止；已经完成并保存的结果会保留。\n\n" +
                 "是否开始一键翻译？",
                 forceWarningEnglish +
                 "One-click translation will run these steps in sequence for the " +
                 frozenSelection.Count + " selected mods:\n\n" +
                 "1. Analysis: " + analysisDescriptionEnglish + "\n" +
-                "2. AI review: decide whether entries in the current review scope (" +
-                reviewScopeLabel + ") need translation; entries with saved AI review results are skipped.\n" +
-                "3. AI translation: translate needed entries that have no valid translation.\n\n" +
+                reviewStepEnglish + translationStepNumber + "AI translation: translate needed entries that have no valid translation.\n\n" +
+                (reviewEnabled ? string.Empty : "AI review is off.\n\n") +
                 "If the current language has never completed translation-state synchronization, it will run automatically once before AI translation; an existing synchronization record is reused.\n\n" +
                 "Processing time depends on the number of mods and entries and on network conditions, " +
-                "and may take a while. AI review and AI translation use enabled model providers and may consume tokens.\n\n" +
+                "and may take a while. Model requests consume tokens.\n\n" +
                 "After the task starts, you can request cancellation with Stop; completed and saved results will be kept.\n\n" +
                 "Start one-click translation?");
 
@@ -1317,7 +1450,7 @@ namespace AutoTranslator_Core
                     StartWorkflowOperation(
                         backend => backend.RunOneClickTranslationAsync(
                             frozenSelection, forceAnalysis, frozenOptions),
-                        WfText("一键翻译", "One-click translation"));
+                        WfText("一键翻译", "One-click translation"), logCompletion: false);
                 },
                 WfText("取消", "Cancel"),
                 null,
@@ -1447,7 +1580,7 @@ namespace AutoTranslator_Core
         private static DryRunReport GetPerModDryRun(WorkflowModSummary mod)
         {
             if (mod == null) return null;
-            Dictionary<string, DryRunReport> reports = _workflowUiSnapshot?.LatestDryRun?.ModReports;
+            Dictionary<string, DryRunReport> reports = LatestWorkflowDryRun?.ModReports;
             if (reports == null) return null;
             return reports.TryGetValue(mod.ModIdentity, out DryRunReport report) ? report : null;
         }
@@ -1455,6 +1588,7 @@ namespace AutoTranslator_Core
         private static void OpenWorkflowEditorForMod(string modIdentity)
         {
             if (!_workflowModsByIdentity.TryGetValue(modIdentity ?? string.Empty, out ModMetaData mod)) return;
+            _workflowEditorSearchDraft = string.Empty;
             _workflowEditorCandidateSearch = string.Empty;
             _workflowEditorClassificationFilter = WorkflowEditorClassificationFilter.All;
             _workflowEditorTranslationFilter = WorkflowEditorTranslationFilter.All;
@@ -1552,61 +1686,79 @@ namespace AutoTranslator_Core
         private static void UpdateWorkflowUiReadModel()
         {
             RefreshWorkflowModMetadataCacheIfNeeded();
-            long currentDataRevision = WorkflowTaskCoordinator.Instance.WorkbenchDataRevision;
-            bool busy = WorkflowTaskCoordinator.Instance.IsBusy ||
-                        AutoTranslatorSettings.LegacyPipelineIsRunning;
-            if (_workflowUiPreviouslyBusy && !busy)
+            WorkflowTaskCoordinator coordinator = WorkflowTaskCoordinator.Instance;
+            bool busy = coordinator.IsBusy || AutoTranslatorSettings.LegacyPipelineIsRunning;
+            WorkflowTaskSnapshot lastCompleted = coordinator.LastCompleted;
+            bool hasNewCompletion = !busy && lastCompleted.RunId != Guid.Empty &&
+                lastCompleted.RunId != _workflowLastCompletionRunId;
+            if (hasNewCompletion || (_workflowUiPreviouslyBusy && !busy))
             {
-                _workflowOperationCompletionPendingRefresh = true;
-                _workflowInspectorMode = WorkflowInspectorMode.Collapsed;
+                if (!hasNewCompletion ||
+                    WorkflowTaskCoordinator.RequiresWorkbenchRefreshOnCompletion(lastCompleted.Kind))
+                    _workflowOperationCompletionPendingRefresh = true;
             }
-            WorkflowTaskSnapshot lastCompleted = WorkflowTaskCoordinator.Instance.LastCompleted;
-            if (!busy && lastCompleted != null && lastCompleted.RunId != Guid.Empty &&
-                lastCompleted.RunId != _workflowLastCollapsedCompletionRunId)
-            {
-                _workflowLastCollapsedCompletionRunId = lastCompleted.RunId;
-                _workflowInspectorMode = WorkflowInspectorMode.Collapsed;
-            }
-            if (_workflowUiLoadedModSnapshotVersion != _workflowModMetadataVersion)
-                _workflowOperationCompletionPendingRefresh = true;
-            if (_workflowUiLoadedDataRevision != currentDataRevision)
-                _workflowOperationCompletionPendingRefresh = true;
             _workflowUiPreviouslyBusy = busy;
+            if (hasNewCompletion)
+                _workflowLastCompletionRunId = lastCompleted.RunId;
+            bool includeDll = WorkflowRuntimeSettings.DllWorkflowApplicable;
+            bool modeMatches = _workflowUiIncludesDll == includeDll;
+            if (!modeMatches)
+            {
+                _workflowUiSnapshot = null;
+                _workflowUiSummariesByMod = null;
+                _workflowUiLoadError = string.Empty;
+            }
             if (_workflowUiLoadTask != null && _workflowUiLoadTask.IsCompleted)
             {
                 try
                 {
                     Stopwatch applyTimer = Stopwatch.StartNew();
                     WorkflowUiLoadResult result = _workflowUiLoadTask.GetAwaiter().GetResult();
-                    _workflowUiSnapshot = result.Snapshot;
-                    _workflowUiConfiguration = result.Configuration;
-                    _workflowUiLoadedModSnapshotVersion = result.ModSnapshotVersion;
-                    _workflowUiLoadedDataRevision = result.WorkbenchDataRevision;
-                    _workflowUiLoadError = string.Empty;
-                    applyTimer.Stop();
-                    AutoTranslatorSettings.AddDebugLog(
-                        "workflow.workbench.phase ui-apply elapsed_ms=" +
-                        applyTimer.ElapsedMilliseconds + " mods=" +
-                        (_workflowUiSnapshot?.Mods?.Count ?? 0));
+                    if (modeMatches)
+                    {
+                        _workflowUiSnapshot = result.Snapshot;
+                        _workflowUiSummariesByMod = result.Snapshot.Mods.ToDictionary(
+                            mod => mod.ModIdentity, StringComparer.Ordinal);
+                        _workflowUiConfiguration = result.Configuration;
+                        _workflowUiLoadedModSnapshotVersion = result.ModSnapshotVersion;
+                        _workflowUiLoadedDataRevision = result.WorkbenchDataRevision;
+                        _workflowUiLoadError = string.Empty;
+                        applyTimer.Stop();
+                        AutoTranslatorSettings.AddDebugLog(
+                            "workflow.workbench.phase ui-apply elapsed_ms=" +
+                            applyTimer.ElapsedMilliseconds + " mods=" +
+                            (_workflowUiSnapshot?.Mods?.Count ?? 0));
+                    }
                 }
                 catch (Exception ex)
                 {
-                    _workflowUiLoadError = ex.GetBaseException().Message;
-                    _workflowUiSnapshot = new WorkflowWorkbenchSnapshot();
-                    _workflowUiLoadedModSnapshotVersion = _workflowModMetadataVersion;
-                    _workflowUiLoadedDataRevision = currentDataRevision;
-                    AutoTranslatorSettings.AddErrorLog(
-                        WfText("读取工作流数据失败：", "Failed to read workflow data: ") +
-                        ex.GetBaseException());
+                    if (modeMatches)
+                    {
+                        _workflowUiLoadError = ex.GetBaseException().Message;
+                        _workflowUiSnapshot = new WorkflowWorkbenchSnapshot();
+                        _workflowUiSummariesByMod = null;
+                        _workflowUiLoadedModSnapshotVersion = _workflowModMetadataVersion;
+                        _workflowUiLoadedDataRevision = coordinator.WorkbenchDataRevision;
+                        AutoTranslatorSettings.AddErrorLog(
+                            WfText("读取工作流数据失败：", "Failed to read workflow data: ") +
+                            ex.GetBaseException());
+                    }
                 }
                 _workflowUiLoadTask = null;
-                _workflowOperationCompletionPendingRefresh = false;
             }
             if (_workflowUiLoadTask != null) return;
+            ApplyWorkflowAnalysisUpdates(coordinator);
+            if (busy && _workflowUiSnapshot != null) return;
+
+            long currentDataRevision = coordinator.WorkbenchDataRevision;
+            if (_workflowUiLoadedModSnapshotVersion != _workflowModMetadataVersion ||
+                _workflowUiLoadedDataRevision != currentDataRevision)
+                _workflowOperationCompletionPendingRefresh = true;
             if (!_workflowOperationCompletionPendingRefresh && _workflowUiSnapshot != null) return;
             List<WorkflowModMetadataSnapshot> mods = _workflowModMetadataCache
                 .Select(CloneWorkflowModMetadataSnapshot).ToList();
             int modSnapshotVersion = _workflowModMetadataVersion;
+            _workflowUiIncludesDll = includeDll;
             WorkflowBackend backend;
             try
             {
@@ -1616,21 +1768,40 @@ namespace AutoTranslator_Core
             {
                 _workflowUiLoadError = ex.GetBaseException().Message;
                 _workflowUiSnapshot = new WorkflowWorkbenchSnapshot();
+                _workflowUiSummariesByMod = null;
                 _workflowUiLoadedModSnapshotVersion = modSnapshotVersion;
                 _workflowUiLoadedDataRevision = currentDataRevision;
                 _workflowOperationCompletionPendingRefresh = false;
                 return;
             }
+            _workflowOperationCompletionPendingRefresh = false;
             _workflowUiLoadTask = Task.Run(() =>
             {
                 return new WorkflowUiLoadResult
                 {
-                    Snapshot = backend.GetWorkbenchSnapshot(mods),
+                    Snapshot = backend.GetWorkbenchSnapshot(mods, includeDll),
                     Configuration = backend.GetConfiguration(),
                     ModSnapshotVersion = modSnapshotVersion,
                     WorkbenchDataRevision = currentDataRevision
                 };
             });
+        }
+
+        private static void ApplyWorkflowAnalysisUpdates(WorkflowTaskCoordinator coordinator)
+        {
+            if (_workflowUiSummariesByMod == null ||
+                !coordinator.TryTakeWorkbenchAnalysisUpdate(out WorkflowAnalysisUpdate update)) return;
+            string language = WorkflowRuntimeSettings.GetTargetLanguageFolder();
+            do
+            {
+                if (update.TargetLanguage != language ||
+                    !_workflowUiSummariesByMod.TryGetValue(update.ModIdentity, out WorkflowModSummary mod))
+                    continue;
+                if (update.Analysis.SourceDomain == CandidateSourceDomain.Xml)
+                    mod.XmlAnalysis = update.Analysis;
+                else
+                    mod.DllAnalysis = update.Analysis;
+            } while (coordinator.TryTakeWorkbenchAnalysisUpdate(out update));
         }
 
         internal static void RefreshWorkflowModMetadataCacheIfNeeded(bool force = false)
@@ -1738,7 +1909,8 @@ namespace AutoTranslator_Core
 
         private static async void StartWorkflowOperation(
             Func<WorkflowBackend, Task> operation,
-            string displayName)
+            string displayName,
+            bool logCompletion = true)
         {
             try
             {
@@ -1751,11 +1923,8 @@ namespace AutoTranslator_Core
                     "⏱ " + displayName + WfText("：主线程提交耗时 ", ": UI submission took ") +
                     submitTimer.ElapsedMilliseconds + " ms");
                 await workflowTask;
-                ATC_Dispatcher.RunOnMainThread(() =>
-                {
-                    AutoTranslatorSettings.AddLog("✅ " + displayName);
-                    _workflowOperationCompletionPendingRefresh = true;
-                });
+                if (logCompletion && (!(workflowTask is Task<AiStepEstimate> aiTask) || aiTask.Result.FailedCount == 0))
+                    ATC_Dispatcher.RunOnMainThread(() => AutoTranslatorSettings.AddLog("✅ " + displayName));
             }
             catch (OperationCanceledException)
             {
@@ -1788,11 +1957,11 @@ namespace AutoTranslator_Core
                     "⏱ " + WfText("试跑：主线程提交耗时 ", "Dry run: UI submission took ") +
                     submitTimer.ElapsedMilliseconds + " ms；Mod=" +
                     (selectedModIdentities?.Count ?? 0));
-                DryRunReport report = await dryRunTask;
+                DryRunReport report = await dryRunTask.ConfigureAwait(false);
                 ATC_Dispatcher.RunOnMainThread(() =>
                 {
+                    _workflowLatestCompletedDryRun = report;
                     AutoTranslatorSettings.AddLog("✅ " + WfText("试跑完成", "Dry run completed"));
-                    _workflowOperationCompletionPendingRefresh = true;
                     Find.WindowStack.Add(new Window_WorkflowDryRunReport(report, _workflowUiSnapshot));
                 });
             }

@@ -23,6 +23,9 @@ namespace AutoTranslator_Core
     // EN: This class manages the main workflow and state for AutoTranslatorMod.
     public partial class AutoTranslatorMod : Mod
     {
+        internal const string BuildVersion = "4.6.2611272158";
+        private const string BuildVersionLogMessage = "Mod version " + BuildVersion;
+
         // 這個欄位保存 設定 的執行狀態或快取資料。
         // EN: This field stores settings runtime state or cached data.
         public static AutoTranslatorSettings Settings;
@@ -293,6 +296,10 @@ namespace AutoTranslator_Core
             EnsureNetworkDispatchReady();
 
             Settings = GetSettings<AutoTranslatorSettings>();
+            if (Settings.LogLevel >= AtcLogLevel.Info)
+                AutoTranslatorSettings.AddLog(BuildVersionLogMessage);
+            else
+                Verse.Log.Message("[AutoTranslationCore] " + BuildVersionLogMessage);
             LogLoadedLanguagePreference();
             SettingsWindowSizingPatch.EnsureInstalled();
             if (Settings.ApiConfigs == null || Settings.ApiConfigs.Count == 0)
@@ -353,6 +360,7 @@ namespace AutoTranslator_Core
         // EN: This method sets target language.
         private void SetTargetLanguage(TargetLanguage targetLang)
         {
+            if (AutoTranslatorSettings.IsRunning) return;
             ApplyTargetLanguageChange(targetLang, true);
         }
 
@@ -363,7 +371,6 @@ namespace AutoTranslator_Core
             AutoTranslatorSettings settings = Settings;
             if (settings == null) return;
             TargetLanguage previousTarget = settings.TargetLang;
-            TargetLanguage previousCloudTarget = settings.CloudTargetLang;
             bool previousManualSelection = settings.HasManualTargetLanguage;
             bool changed = previousTarget != targetLang;
 
@@ -373,7 +380,6 @@ namespace AutoTranslator_Core
             }
 
             settings.TargetLang = targetLang;
-            settings.CloudTargetLang = targetLang;
             if (manualSelection) settings.HasManualTargetLanguage = true;
 
             try
@@ -385,7 +391,6 @@ namespace AutoTranslator_Core
             catch (Exception ex)
             {
                 settings.TargetLang = previousTarget;
-                settings.CloudTargetLang = previousCloudTarget;
                 settings.HasManualTargetLanguage = previousManualSelection;
                 AutoTranslatorSettings.AddErrorLog("语言设置保存失败，未切换语言：" + ex.GetType().Name);
                 Messages.Message(WfText("语言设置保存失败，仍保留之前的选择。请查看错误日志。",
@@ -407,7 +412,7 @@ namespace AutoTranslator_Core
         private void LogLoadedLanguagePreference()
         {
             Verse.Log.Message("[AutoTranslationCore] 语言设置已读取：目标=" + Settings.TargetLang +
-                "；云端=" + Settings.CloudTargetLang + "；手动=" + Settings.HasManualTargetLanguage +
+                "；手动=" + Settings.HasManualTargetLanguage +
                 "；目标字段=" + Settings.TargetLanguageNodeWasLoaded +
                 "；手动字段=" + Settings.ManualLanguageNodeWasLoaded +
                 "；配置=" + GetLanguagePreferenceFileName(Settings));
@@ -451,7 +456,7 @@ namespace AutoTranslator_Core
             AutoTranslatorSettings settings = Settings;
             if (settings == null || settings.HasManualTargetLanguage) return false;
             if (!TryGetTargetLanguageFromActiveGameLanguage(out TargetLanguage detectedLang, out string activeFolder)) return false;
-            if (settings.TargetLang == detectedLang && settings.CloudTargetLang == detectedLang) return false;
+            if (settings.TargetLang == detectedLang) return false;
 
             if (resetCaches)
             {
@@ -459,7 +464,6 @@ namespace AutoTranslator_Core
             }
 
             settings.TargetLang = detectedLang;
-            settings.CloudTargetLang = detectedLang;
 
             if (writeSettings)
             {
@@ -659,6 +663,8 @@ namespace AutoTranslator_Core
                 Rect tabRect = new Rect(inRect.x, inRect.y + 22f, inRect.width, 34f);
                 const float tabGap = 2f;
                 float tabWidth = (tabRect.width - tabGap * 3f) / 4f;
+                GameFont tabFont = tabLabels.Any(label => WorkflowUiStyle.ButtonWidth(label) > tabWidth)
+                    ? GameFont.Tiny : GameFont.Small;
                 for (int tabIndex = 0; tabIndex < tabLabels.Length; tabIndex++)
                 {
                     Rect oneTab = new Rect(
@@ -672,11 +678,14 @@ namespace AutoTranslator_Core
                             tabLabels[tabIndex],
                             selected ? WorkflowButtonStyle.ActiveTab : WorkflowButtonStyle.Tab,
                             true,
-                            GameFont.Small))
+                            tabFont))
                         AutoTranslatorSettings.ActiveTab = tabIndex;
+                    TooltipHandler.TipRegion(oneTab, tabLabels[tabIndex]);
                 }
                 if (_lastActiveTab != AutoTranslatorSettings.ActiveTab)
                 {
+                    if (AutoTranslatorSettings.ActiveTab != AutoTranslatorSettings.SettingsTabIndex)
+                        HideApiKeys();
                     if (AutoTranslatorSettings.ActiveTab != AutoTranslatorSettings.WorkbenchTabIndex)
                         EndWorkflowSelectionGesture();
                     _lastActiveTab = AutoTranslatorSettings.ActiveTab;

@@ -59,27 +59,18 @@ namespace AutoTranslator_Core
             if (configurationProblem != null)
                 throw new WorkflowModelRequestException(TranslationRequestFailureKind.Configuration, configurationProblem);
 
-            string apiKey = CleanInput(config.Key);
-            bool usePlayer2 = Player2LocalApi.IsEnabled(config);
+            TranslatorProvider requestProvider = config.Provider;
+            bool usePlayer2 = requestProvider == TranslatorProvider.Player2;
+            string apiKey = usePlayer2 ? string.Empty : CleanInput(config.Key);
+            string gameClientId = usePlayer2 ? config.Player2GameClientId : null;
             string model = usePlayer2 ? Player2LocalApi.ClientSelectedModel : CleanInput(config.SelectedModel);
             int configuredOutputTokenLimit = Math.Max(1, config.AtcMaxOutputTokens);
             int? knownModelOutputTokenLimit = config.GetKnownOutputTokenLimit(model);
             int maximumOutputTokens = config.ResolveActualOutputTokenLimit(model);
-            AutoTranslatorSettings.AddLog(
-                "模型请求：提供方 " + config.Provider + "，模型 " + model +
-                "，ATC 上限 " + configuredOutputTokenLimit +
-                "，模型能力 " + (knownModelOutputTokenLimit.HasValue
-                    ? knownModelOutputTokenLimit.Value.ToString()
-                    : "未知") + "，实际请求上限 " + maximumOutputTokens);
-            AutoTranslatorSettings.AddDebugLog(
-                "workflow.model output_limit provider=" + config.Provider +
-                " model=" + model + " configured_limit=" + configuredOutputTokenLimit +
-                " known_model_limit=" + (knownModelOutputTokenLimit?.ToString() ?? "unknown") +
-                " actual_limit=" + maximumOutputTokens);
-            string baseUrl = GetBaseUrl(config).TrimEnd('/');
+            string baseUrl = GetBaseUrl(config, requestProvider).TrimEnd('/');
             string url;
             JObject payload;
-            if (config.Provider == TranslatorProvider.Google)
+            if (requestProvider == TranslatorProvider.Google)
             {
                 url = baseUrl + "/models/" + model + ":generateContent?key=" + apiKey;
                 payload = new JObject
@@ -114,104 +105,126 @@ namespace AutoTranslator_Core
                 StructuredTranslationMode structuredMode = StructuredTranslationProviderAdapter.ResolveMode(config);
                 if (structuredMode != StructuredTranslationMode.PromptOnly)
                     payload["response_format"] = new JObject { ["type"] = "json_object" };
-                if (config.Provider == TranslatorProvider.OpenRouter)
+                if (requestProvider == TranslatorProvider.OpenRouter)
                     payload["provider"] = new JObject { ["require_parameters"] = false };
             }
-            payload = PrepareProviderChatPayload(payload, config.Provider, usePlayer2);
-            payload = ApiThinkingPolicy.Prepare(payload, config, baseUrl, review);
+            payload = PrepareProviderChatPayload(payload, requestProvider);
+            if (!usePlayer2)
+                payload = ApiThinkingPolicy.Prepare(payload, config, baseUrl, review);
 
             int timeoutSeconds = WorkflowRequestTimeout.Resolve(
                 AutoTranslatorMod.Settings != null ? AutoTranslatorMod.Settings.TimeoutSeconds : 120);
-            AutoTranslatorSettings.AddLog(
-                "模型请求参数：响应超时 " + timeoutSeconds + " 秒；超过该时间仍未收到完整响应将判定为超时");
+            string requestParameters = $"{requestProvider} / {model}，ATC 输出上限 {configuredOutputTokenLimit}，" +
+                                       $"模型输出上限 {knownModelOutputTokenLimit?.ToString() ?? "未知"}，" +
+                                       $"实际请求上限 {maximumOutputTokens}，响应超时 {timeoutSeconds} 秒";
+            AutoTranslatorSettings.AddDebugLog(
+                "workflow.model output_limit provider=" + requestProvider +
+                " model=" + model + " configured_limit=" + configuredOutputTokenLimit +
+                " known_model_limit=" + (knownModelOutputTokenLimit?.ToString() ?? "unknown") +
+                " actual_limit=" + maximumOutputTokens + " timeout_seconds=" + timeoutSeconds);
             Func<bool> cancelled = () => cancellationToken.IsCancellationRequested ||
                                          AutoTranslatorSettings.IsCancellationRequested;
             string lastFinishReason = string.Empty;
             string tokenSampleCallId = Guid.NewGuid().ToString("N");
             int physicalAttempt = 0;
             const int maximumStructuredAttempts = 3;
-            for (int structuredAttempt = 0; structuredAttempt < maximumStructuredAttempts; structuredAttempt++)
+            Exception requestError = null;
+            bool trackRequest = WorkflowRequestLog.Begin(config, requestParameters);
+            try
             {
-                System.Diagnostics.Stopwatch requestTimer = System.Diagnostics.Stopwatch.StartNew();
-                ATC_WebResponse response = await SendTranslationRequestWithConcurrencyRecoveryAsync(
-                    async () =>
-                    {
-                        int attempt = ++physicalAttempt;
-                        LogWorkflowTokenSample(prompt, payload, invocation, config, model,
-                            tokenSampleCallId, attempt, structuredAttempt + 1, "input", null);
-                        try
-                        {
-                            ATC_WebResponse attemptResponse = await SendJsonRequestAttemptAsync(
-                                url, payload.ToString(Newtonsoft.Json.Formatting.None), apiKey,
-                                config.Provider, timeoutSeconds, cancelled,
-                                config.Player2GameClientId, usePlayer2);
-                            LogWorkflowTokenSample(prompt, payload, invocation, config, model,
-                                tokenSampleCallId, attempt, structuredAttempt + 1, "response", attemptResponse);
-                            return attemptResponse;
-                        }
-                        catch
-                        {
-                            LogWorkflowTokenSample(prompt, payload, invocation, config, model,
-                                tokenSampleCallId, attempt, structuredAttempt + 1, "exception", null);
-                            throw;
-                        }
-                    },
-                    config,
-                    cancelled);
-                requestTimer.Stop();
-                cancellationToken.ThrowIfCancellationRequested();
-                if (response == null || !response.IsSuccess)
+                for (int structuredAttempt = 0; structuredAttempt < maximumStructuredAttempts; structuredAttempt++)
                 {
-                    if (response != null && response.FailureKind == TranslationRequestFailureKind.ResponseTimeout)
+                    System.Diagnostics.Stopwatch requestTimer = System.Diagnostics.Stopwatch.StartNew();
+                    ATC_WebResponse response = await SendTranslationRequestWithConcurrencyRecoveryAsync(
+                        async () =>
+                        {
+                            int attempt = ++physicalAttempt;
+                            LogWorkflowTokenSample(prompt, payload, invocation, config, model,
+                                tokenSampleCallId, attempt, structuredAttempt + 1, "input", null);
+                            try
+                            {
+                                ATC_WebResponse attemptResponse = await SendJsonRequestAttemptAsync(
+                                    url, payload.ToString(Newtonsoft.Json.Formatting.None), apiKey,
+                                    requestProvider, timeoutSeconds, cancelled, gameClientId);
+                                LogWorkflowTokenSample(prompt, payload, invocation, config, model,
+                                    tokenSampleCallId, attempt, structuredAttempt + 1, "response", attemptResponse);
+                                return attemptResponse;
+                            }
+                            catch
+                            {
+                                LogWorkflowTokenSample(prompt, payload, invocation, config, model,
+                                    tokenSampleCallId, attempt, structuredAttempt + 1, "exception", null);
+                                throw;
+                            }
+                        },
+                        config,
+                        cancelled);
+                    requestTimer.Stop();
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (response == null || !response.IsSuccess)
                     {
-                        int effectiveTimeoutSeconds = response.TimeoutSeconds > 0
-                            ? response.TimeoutSeconds
-                            : timeoutSeconds;
-                        throw new WorkflowModelRequestException(TranslationRequestFailureKind.ResponseTimeout,
-                            "模型请求超时：配置超时时间=" + effectiveTimeoutSeconds +
-                            " 秒；本次调用累计等待=" + requestTimer.ElapsedMilliseconds +
-                            " 毫秒；超时阶段=" +
-                            (string.IsNullOrWhiteSpace(response.FailureStage)
-                                ? "WaitingResponse"
-                                : response.FailureStage) +
-                            "；底层错误=" +
-                            (string.IsNullOrWhiteSpace(response.ErrorText)
-                                ? "Request timeout"
-                                : response.ErrorText));
+                        if (response != null && response.FailureKind == TranslationRequestFailureKind.ResponseTimeout)
+                        {
+                            int effectiveTimeoutSeconds = response.TimeoutSeconds > 0
+                                ? response.TimeoutSeconds
+                                : timeoutSeconds;
+                            throw new WorkflowModelRequestException(TranslationRequestFailureKind.ResponseTimeout,
+                                "模型请求超时：配置超时时间=" + effectiveTimeoutSeconds +
+                                " 秒；本次调用累计等待=" + requestTimer.ElapsedMilliseconds +
+                                " 毫秒；超时阶段=" +
+                                (string.IsNullOrWhiteSpace(response.FailureStage)
+                                    ? "WaitingResponse"
+                                    : response.FailureStage) +
+                                "；底层错误=" +
+                                (string.IsNullOrWhiteSpace(response.ErrorText)
+                                    ? "Request timeout"
+                                    : response.ErrorText));
+                        }
+
+                        throw new WorkflowModelRequestException(response?.FailureKind ?? TranslationRequestFailureKind.Transport,
+                            response?.ErrorText ?? "No model response was returned.", response?.HttpCode ?? 0);
                     }
 
-                    throw new WorkflowModelRequestException(response?.FailureKind ?? TranslationRequestFailureKind.Transport,
-                        response?.ErrorText ?? "No model response was returned.", response?.HttpCode ?? 0);
+                    JObject envelope = JObject.Parse(response.ResponseBody ?? string.Empty);
+                    WorkflowRawModelResponse result = ExtractWorkflowResponse(envelope, requestProvider);
+                    lastFinishReason = ReadWorkflowFinishReason(envelope, requestProvider);
+                    result.FinishReason = lastFinishReason;
+                    result.ProviderName = requestProvider.ToString();
+                    result.ModelName = model;
+                    result.ConfiguredOutputTokenLimit = configuredOutputTokenLimit;
+                    result.KnownModelOutputTokenLimit = knownModelOutputTokenLimit;
+                    result.ActualOutputTokenLimit = maximumOutputTokens;
+                    if (IsWorkflowLengthTermination(lastFinishReason)) return result;
+                    if (!string.IsNullOrWhiteSpace(result.Content)) return result;
+
+                    AutoTranslatorSettings.AddDebugLog(
+                        "workflow.model empty-content provider=" + requestProvider +
+                        " model=" + model + " finishReason=" + lastFinishReason +
+                        " attempt=" + (structuredAttempt + 1));
+                    if (structuredAttempt < maximumStructuredAttempts - 1)
+                        PrepareEmptyStructuredResponseRetry(
+                            payload,
+                            requestProvider,
+                            removeResponseFormat: structuredAttempt == 1);
                 }
 
-                JObject envelope = JObject.Parse(response.ResponseBody ?? string.Empty);
-                WorkflowRawModelResponse result = ExtractWorkflowResponse(envelope, config.Provider);
-                lastFinishReason = ReadWorkflowFinishReason(envelope, config.Provider);
-                result.FinishReason = lastFinishReason;
-                result.ProviderName = config.Provider.ToString();
-                result.ModelName = model;
-                result.ConfiguredOutputTokenLimit = configuredOutputTokenLimit;
-                result.KnownModelOutputTokenLimit = knownModelOutputTokenLimit;
-                result.ActualOutputTokenLimit = maximumOutputTokens;
-                if (IsWorkflowLengthTermination(lastFinishReason)) return result;
-                if (!string.IsNullOrWhiteSpace(result.Content)) return result;
-
-                AutoTranslatorSettings.AddDebugLog(
-                    "workflow.model empty-content provider=" + config.Provider +
-                    " model=" + model + " finishReason=" + lastFinishReason +
-                    " attempt=" + (structuredAttempt + 1));
-                if (structuredAttempt < maximumStructuredAttempts - 1)
-                    PrepareEmptyStructuredResponseRetry(
-                        payload,
-                        config.Provider,
-                        removeResponseFormat: structuredAttempt == 1);
+                throw new WorkflowModelRequestException(TranslationRequestFailureKind.InvalidResponse,
+                    "The model returned an empty structured response" +
+                    (string.IsNullOrWhiteSpace(lastFinishReason)
+                        ? "."
+                        : " (finish reason: " + lastFinishReason + ")."));
             }
-
-            throw new WorkflowModelRequestException(TranslationRequestFailureKind.InvalidResponse,
-                "The model returned an empty structured response" +
-                (string.IsNullOrWhiteSpace(lastFinishReason)
-                    ? "."
-                    : " (finish reason: " + lastFinishReason + ")."));
+            catch (Exception ex)
+            {
+                requestError = ex;
+                throw;
+            }
+            finally
+            {
+                if (trackRequest)
+                    WorkflowRequestLog.Finish(requestProvider, model, requestError,
+                        requestError != null && IsRequestCancellationRequested(cancelled));
+            }
         }
 
         private static void LogWorkflowTokenSample(

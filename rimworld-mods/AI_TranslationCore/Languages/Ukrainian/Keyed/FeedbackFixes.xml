@@ -36,7 +36,7 @@
   <ATC_UIManager_IgnoreEntryTip>Діє лише на цей рядок. Ігнорування видаляє його збережений переклад. Натисніть ще раз, щоб скасувати.</ATC_UIManager_IgnoreEntryTip>
   <ATC_UIManager_BlockMod>Вимкнути переклад інтерфейсу цього мода</ATC_UIManager_BlockMod>
   <ATC_UIManager_ModBlocked>Переклад інтерфейсу цього мода вимкнено</ATC_UIManager_ModBlocked>
-  <ATC_UIManager_BlockModTip>Пропускає кнопки, меню й підказки цього мода. Після повторного ввімкнення збережені переклади знову з’являться, а решту записаного тексту буде перекладено.</ATC_UIManager_BlockModTip>
+  <ATC_UIManager_BlockModTip>Пропускає кнопки, меню й підказки цього мода. Коли перехоплення інтерфейсу ввімкнено, повторне ввімкнення цього параметра повертає збережені переклади. Решту записаного тексту буде перекладено, лише якщо також увімкнено автопереклад.</ATC_UIManager_BlockModTip>
   <ATC_UIManager_Save>Зберегти переклад</ATC_UIManager_Save>
   <ATC_UIManager_Reset>Видалити переклад</ATC_UIManager_Reset>
   <ATC_UIManager_Saved>Переклад інтерфейсу збережено й оновлено.</ATC_UIManager_Saved>

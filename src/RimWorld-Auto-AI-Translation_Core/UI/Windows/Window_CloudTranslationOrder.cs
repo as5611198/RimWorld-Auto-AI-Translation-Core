@@ -53,12 +53,16 @@ namespace AutoTranslator_Core
                     _dirty = true;
                 }
 
-                Rect applyRect = new Rect(inRect.width - 300f, inRect.height - 42f, 150f, 36f);
-                if (WorkflowUiStyle.Button(applyRect, "ATC_Cloud_OrderApply".Translate(),
-                        _dirty ? WorkflowButtonStyle.Primary : WorkflowButtonStyle.Quiet)) ApplyAndClose();
-
-                Rect closeRect = new Rect(inRect.width - 140f, inRect.height - 42f, 140f, 36f);
-                if (WorkflowUiStyle.Button(closeRect, "ATC_ContactAuthor_Close".Translate())) Close();
+                string applyLabel = "ATC_Cloud_OrderApply".Translate();
+                string closeLabel = _dirty ? AutoTranslatorMod.WfText("取消", "Cancel")
+                    : "ATC_ContactAuthor_Close".Translate().ToString();
+                float applyWidth = WorkflowUiStyle.ButtonWidth(applyLabel);
+                float closeWidth = WorkflowUiStyle.ButtonWidth(closeLabel);
+                Rect applyRect = new Rect(inRect.width - applyWidth, resetRect.y, applyWidth, 36f);
+                Rect closeRect = new Rect(applyRect.x - 8f - closeWidth, applyRect.y, closeWidth, applyRect.height);
+                if (WorkflowUiStyle.Button(closeRect, closeLabel)) Close();
+                if (WorkflowUiStyle.Button(applyRect, applyLabel, WorkflowButtonStyle.Primary))
+                    ApplyAndClose();
             }
             finally
             {

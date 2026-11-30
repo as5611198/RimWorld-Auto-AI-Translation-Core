@@ -311,6 +311,7 @@ namespace AutoTranslator_Core.Workflow
 
     public sealed class PendingFileOperationRecord
     {
+        internal bool HasNewerOperation { get; set; }
         public string ReuseProvenanceJson { get; set; } = string.Empty;
         public Guid OperationId { get; set; }
         public string CandidateId { get; set; } = string.Empty;

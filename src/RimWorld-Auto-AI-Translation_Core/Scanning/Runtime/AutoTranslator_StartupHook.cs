@@ -56,8 +56,8 @@ namespace AutoTranslator_Core
                 hook.AddComponent<AutoTranslator_PumpBehaviour>();
                 hook.AddComponent<UIInterceptorLifecycle>();
                 AutoTranslatorScanner.ApplyStartupKeyedHotfixes();
-                TargetedHardcodedUi.HardcodedUiTargetedPatchManager.Initialize();
                 AutoTranslatorScanner.RequestKeyedMemoryDrop();
+                TargetedHardcodedUi.HardcodedUiTargetedPatchManager.Initialize();
             }
             catch (Exception ex)
             {

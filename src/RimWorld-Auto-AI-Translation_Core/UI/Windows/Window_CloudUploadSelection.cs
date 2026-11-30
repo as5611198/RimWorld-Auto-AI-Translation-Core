@@ -66,13 +66,20 @@ namespace AutoTranslator_Core
 
             bool ready = RegistryReady;
             HashSet<string> cloudPackages = ready ? GetCloudPackages() : new HashSet<string>();
-            if (WorkflowUiStyle.Button(new Rect(0f, 96f, 120f, 32f), T("全选", "Select all"), WorkflowButtonStyle.Quiet))
+            string allLabel = T("全选", "Select all");
+            string missingLabel = T("只选云端缺失", "Select missing");
+            string refreshLabel = T("刷新云端状态", "Refresh cloud status");
+            Rect allButton = new Rect(0f, 96f, WorkflowUiStyle.ButtonWidth(allLabel), 32f);
+            Rect missingButton = new Rect(allButton.xMax + 8f, allButton.y,
+                WorkflowUiStyle.ButtonWidth(missingLabel), allButton.height);
+            float refreshWidth = WorkflowUiStyle.ButtonWidth(refreshLabel);
+            Rect refreshButton = new Rect(rect.width - refreshWidth, allButton.y, refreshWidth, allButton.height);
+            if (WorkflowUiStyle.Button(allButton, allLabel, WorkflowButtonStyle.Quiet, _selected.Count < _items.Count))
             {
                 _selected.Clear();
                 foreach (CloudUploadSelectionItem item in _items) _selected.Add(item.PackageId);
             }
-            Rect missingButton = new Rect(132f, 96f, 260f, 32f);
-            if (WorkflowUiStyle.Button(missingButton, T("只选云端暂无译文", "Select only missing from cloud"),
+            if (WorkflowUiStyle.Button(missingButton, missingLabel,
                     WorkflowButtonStyle.Quiet, ready))
             {
                 _selected.Clear();
@@ -82,8 +89,7 @@ namespace AutoTranslator_Core
             TooltipHandler.TipRegion(missingButton, ready
                 ? T("只选云端还没有当前目标语言译文的 Mod。", "Select only mods without cloud translations in this target language.")
                 : T("尚未取得云端清单，暂时不能判断哪些 Mod 没有云端译文。", "The cloud list is not available yet; absence cannot be determined."));
-            Rect refreshButton = new Rect(rect.width - 156f, 96f, 156f, 32f);
-            if (WorkflowUiStyle.Button(refreshButton, T("刷新云端状态", "Refresh cloud status"),
+            if (WorkflowUiStyle.Button(refreshButton, refreshLabel,
                     WorkflowButtonStyle.Quiet, !AutoTranslatorSettings.IsFetchingCloud))
                 AutoTranslatorMod.StartCloudRegistryFetch();
 
@@ -139,13 +145,19 @@ namespace AutoTranslator_Core
             Widgets.Label(new Rect(0f, rect.height - 78f, rect.width, 25f),
                 T("已选 ", "Selected ") + _selected.Count + " / " + _items.Count + T(" 个 Mod", " mods"));
             bool idle = !AutoTranslatorSettings.IsRunning;
-            if (WorkflowUiStyle.Button(new Rect(rect.width - 280f, rect.height - 40f, 150f, 34f),
-                    T("上传所选译文", "Upload selected"), WorkflowButtonStyle.Primary, _selected.Count > 0 && idle))
+            const float footerGap = 8f;
+            string uploadLabel = T("上传所选译文", "Upload selected");
+            string cancelLabel = T("取消", "Cancel");
+            float uploadWidth = WorkflowUiStyle.ButtonWidth(uploadLabel);
+            float cancelWidth = WorkflowUiStyle.ButtonWidth(cancelLabel);
+            Rect upload = new Rect(rect.xMax - uploadWidth, rect.yMax - 40f, uploadWidth, 34f);
+            Rect cancel = new Rect(upload.x - footerGap - cancelWidth, upload.y, cancelWidth, upload.height);
+            if (WorkflowUiStyle.Button(cancel, cancelLabel, WorkflowButtonStyle.Quiet)) Close();
+            if (WorkflowUiStyle.Button(upload,
+                    uploadLabel, WorkflowButtonStyle.Primary, _selected.Count > 0 && idle))
             {
                 if (_upload(_selected.ToList())) Close();
             }
-            if (WorkflowUiStyle.Button(new Rect(rect.width - 118f, rect.height - 40f, 118f, 34f),
-                    T("取消", "Cancel"), WorkflowButtonStyle.Quiet)) Close();
         }
     }
 }

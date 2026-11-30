@@ -12,8 +12,7 @@ namespace AutoTranslator_Core
 
         internal static bool IsEnabled(ApiKeyConfig config)
         {
-            return config != null && config.Provider == TranslatorProvider.Custom_OpenAI &&
-                   config.UsePlayer2Protocol;
+            return config?.Provider == TranslatorProvider.Player2;
         }
 
         internal static bool TryGetGameClientId(string value, out string clientId)
@@ -80,6 +79,7 @@ namespace AutoTranslator_Core
         {
             JObject result = (JObject)payload.DeepClone();
             result.Remove("model");
+            result.Remove("response_format");
             result["stream"] = false;
             return result;
         }
@@ -89,10 +89,10 @@ namespace AutoTranslator_Core
     {
         internal static Dictionary<string, string> Build(
             TranslatorProvider provider, string apiKey,
-            string gameClientId = null, bool usePlayer2Protocol = false)
+            string gameClientId = null)
         {
             var headers = new Dictionary<string, string> { { "Content-Type", "application/json" } };
-            if (provider == TranslatorProvider.Custom_OpenAI && usePlayer2Protocol)
+            if (provider == TranslatorProvider.Player2)
             {
                 string id;
                 if (!Player2LocalApi.TryGetGameClientId(gameClientId, out id))

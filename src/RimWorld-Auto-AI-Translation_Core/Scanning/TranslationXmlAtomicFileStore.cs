@@ -1,11 +1,20 @@
 using System;
+using System.Collections.Concurrent;
 using System.IO;
 
 namespace AutoTranslator_Core
 {
     internal static class TranslationXmlAtomicFileStore
     {
-        private static readonly object CommitLock = new object();
+        private static readonly ConcurrentDictionary<string, object> FileLocks =
+            new ConcurrentDictionary<string, object>(
+                Path.DirectorySeparatorChar == '\\' ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+
+        // Read-modify-write callers use the same lock as the final atomic replacement.
+        internal static object GetFileLock(string path)
+        {
+            return FileLocks.GetOrAdd(Path.GetFullPath(path), _ => new object());
+        }
 
         internal static void Save(string path, Action<Stream> write)
         {
@@ -34,7 +43,7 @@ namespace AutoTranslator_Core
                     stream.Flush(true);
                 }
 
-                lock (CommitLock)
+                lock (GetFileLock(fullPath))
                 {
                     if (File.Exists(fullPath))
                     {

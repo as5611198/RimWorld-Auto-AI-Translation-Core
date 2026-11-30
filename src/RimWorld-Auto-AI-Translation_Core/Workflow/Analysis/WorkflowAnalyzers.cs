@@ -5,6 +5,7 @@ using AutoTranslator_Core.Workflow.Persistence;
 using RimWorld;
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -38,7 +39,8 @@ namespace AutoTranslator_Core.Workflow.Analysis
         public List<string> TargetTranslationDirectories { get; set; } = new List<string>();
         public string TargetLanguage { get; set; } = string.Empty;
         public List<ModFileRecord> Files { get; set; } = new List<ModFileRecord>();
-        internal List<NativeTranslationEntry> NativeTranslations { get; set; }
+        internal NativeTranslationIndex NativeTranslations { get; set; }
+        internal WorkflowDefXmlScope DefXmlScope { get; set; }
         internal HashSet<string> UiObservationKeys { get; set; }
     }
 
@@ -60,6 +62,58 @@ namespace AutoTranslator_Core.Workflow.Analysis
         public string SourcePackageId { get; set; } = string.Empty;
         public string SourceFileRelativePath { get; set; } = string.Empty;
         public string SourceEntryKey { get; set; } = string.Empty;
+        internal string TextHash { get; set; }
+    }
+
+    internal sealed class NativeTranslationIndex
+    {
+        private sealed class Sources
+        {
+            internal NativeTranslationEntry Latest;
+            internal NativeTranslationEntry LatestOtherMod;
+        }
+
+        private readonly Dictionary<string, Sources> _byKey =
+            new Dictionary<string, Sources>(StringComparer.Ordinal);
+
+        internal NativeTranslationIndex(IEnumerable<NativeTranslationEntry> entries, CancellationToken token)
+        {
+            foreach (NativeTranslationEntry entry in entries)
+            {
+                token.ThrowIfCancellationRequested();
+                string key = XmlWorkflowAnalyzer.CreateTranslationLookupKey(
+                    entry.Bucket, entry.DefType, entry.EntryKey);
+                if (!_byKey.TryGetValue(key, out Sources sources))
+                    _byKey[key] = sources = new Sources();
+                if (sources.Latest != null &&
+                    sources.Latest.ModIdentity == entry.ModIdentity && sources.Latest.SourceFile == entry.SourceFile &&
+                    QuestTranslationPath.IsQuestDefType(entry.DefType) &&
+                    QuestTranslationPath.HasSlateRefSuffix(sources.Latest.EntryKey) &&
+                    !QuestTranslationPath.HasSlateRefSuffix(entry.EntryKey))
+                    continue;
+                if (sources.Latest != null && sources.Latest.ModIdentity != entry.ModIdentity)
+                    sources.LatestOtherMod = sources.Latest;
+                sources.Latest = entry;
+            }
+            foreach (Sources sources in _byKey.Values)
+            {
+                token.ThrowIfCancellationRequested();
+                sources.Latest.TextHash = WorkflowIdentity.HashText(sources.Latest.Text);
+                if (sources.LatestOtherMod != null)
+                    sources.LatestOtherMod.TextHash = WorkflowIdentity.HashText(sources.LatestOtherMod.Text);
+            }
+        }
+
+        internal NativeTranslationEntry Find(string modIdentity, string key)
+        {
+            if (!_byKey.TryGetValue(key, out Sources sources)) return null;
+            // Third-party translations outrank native ones. Within a source rank,
+            // the last entry in the same ordered catalog wins.
+            return sources.Latest.ModIdentity == modIdentity
+                ? sources.LatestOtherMod ?? sources.Latest
+                : sources.Latest;
+        }
+
     }
 
     public sealed class XmlWorkflowCandidateContext
@@ -95,8 +149,10 @@ namespace AutoTranslator_Core.Workflow.Analysis
         {
             return WorkflowIdentity.CreateAnalysisFingerprint(
                 Version, target.Snapshot.VersionFingerprint,
-                "target-language-aware-policy+def-inheritance-v1+shared-known-text-v1+source-priority+official-keyed-v1|language=" +
-                target.TargetLanguage + "|official-catalog=" + OfficialKeyedCatalog.SourceFingerprint(target.Snapshot.PackageId));
+                "target-language-aware-policy+def-inheritance-v2+shared-known-text-v1+source-priority+official-keyed-v1|language=" +
+                target.TargetLanguage + "|official-catalog=" + OfficialKeyedCatalog.SourceFingerprint(target.Snapshot.PackageId) +
+                "|game=" + target.Snapshot.GameVersion +
+                "|loaded-defs=" + target.DefXmlScope?.Fingerprint);
         }
 
         public AnalyzerResult Analyze(
@@ -109,14 +165,18 @@ namespace AutoTranslator_Core.Workflow.Analysis
             TargetLanguage targetLanguage = WorkflowRuntimeSettings.GetTargetLanguage();
             reportProgress?.Invoke(0d, "XML · " +
                 AutoTranslatorMod.WfText("读取现有译文", "reading existing translations"));
-            Dictionary<string, DetectedTranslationRecord> existingTranslations =
-                ReadExistingTargetTranslations(target, cancellationToken, result.Diagnostics);
+            Dictionary<string, DetectedTranslationRecord> existingTranslations = target.NativeTranslations == null
+                ? ReadExistingTargetTranslations(target, cancellationToken, result.Diagnostics)
+                : null;
             HashSet<string> visitedFiles = new HashSet<string>(WorkflowPath.Comparer);
             List<string> sourceFiles = new List<string>();
+            WorkflowDefXmlScope defScope = target.DefXmlScope;
             foreach (string directory in target.XmlSourceDirectories)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 if (string.IsNullOrWhiteSpace(directory) || !Directory.Exists(directory)) continue;
+                if (defScope != null && string.Equals(
+                        Path.GetFileName(directory), "Defs", StringComparison.OrdinalIgnoreCase)) continue;
                 foreach (string file in Directory.EnumerateFiles(directory, "*.xml", SearchOption.AllDirectories)
                              .OrderBy(path => path, WorkflowPath.Comparer))
                 {
@@ -125,16 +185,18 @@ namespace AutoTranslator_Core.Workflow.Analysis
                     if (visitedFiles.Add(fullPath)) sourceFiles.Add(fullPath);
                 }
             }
+            if (defScope != null)
+                sourceFiles.AddRange(defScope.Files.Where(visitedFiles.Add));
+
             reportProgress?.Invoke(
                 0d,
                 "XML · " + AutoTranslatorMod.WfText(
                     "建立 Def 继承索引",
                     "building Def inheritance index"));
-            DefXmlInheritanceResolver.Index defInheritanceIndex =
-                TranslationPolicyXmlScanner.CreateDefInheritanceIndex(
-                    sourceFiles,
-                    cancellationToken,
-                    warning => result.Diagnostics.Add("Def inheritance: " + warning));
+            DefXmlInheritanceResolver.Index defInheritanceIndex = defScope == null
+                ? TranslationPolicyXmlScanner.CreateDefInheritanceIndex(
+                    sourceFiles, cancellationToken, warning => result.Diagnostics.Add("Def inheritance: " + warning))
+                : defScope.Files.Count == 0 ? null : defScope.ParentIndex.Value;
             int processedFiles = 0;
             foreach (string fullPath in sourceFiles)
             {
@@ -233,6 +295,10 @@ namespace AutoTranslator_Core.Workflow.Analysis
                     byKey[entry.Key] = candidate;
                     added++;
                 }
+                else if (candidate.XmlReasonCode == WorkflowIdentity.SourceAlreadyTargetLanguageReason)
+                {
+                    continue;
+                }
                 // Being declared in the game's Keyed catalog is direct evidence of
                 // localization intent, even for short labels without spaces.
                 if (!IsAlreadyInTargetLanguage(candidate.SourceText, targetLanguage))
@@ -245,8 +311,9 @@ namespace AutoTranslator_Core.Workflow.Analysis
                 candidate.ContextJson = JsonConvert.SerializeObject(context);
                 candidate.XmlReasonCode = "official_declared_localization_key";
                 string lookup = CreateTranslationLookupKey(TranslationPolicyBucket.Keyed, string.Empty, entry.Key);
-                if (existingTranslations.TryGetValue(lookup, out DetectedTranslationRecord detected))
-                    result.DetectedTranslations.Add(CloneDetectedTranslation(detected, candidate.CandidateId));
+                DetectedTranslationRecord detected = FindExistingTranslation(
+                    target, existingTranslations, lookup, candidate.CandidateId);
+                if (detected != null) result.DetectedTranslations.Add(detected);
             }
             result.Diagnostics.Add("Official Keyed catalog: added=" + added + "; existing candidates retain stable IDs.");
         }
@@ -257,8 +324,9 @@ namespace AutoTranslator_Core.Workflow.Analysis
             CancellationToken cancellationToken,
             IList<string> diagnostics)
         {
-            Dictionary<string, DetectedTranslationRecord> existing =
-                ReadExistingTargetTranslations(target, cancellationToken, diagnostics);
+            Dictionary<string, DetectedTranslationRecord> existing = target.NativeTranslations == null
+                ? ReadExistingTargetTranslations(target, cancellationToken, diagnostics)
+                : null;
             List<DetectedTranslationRecord> detected = new List<DetectedTranslationRecord>();
             foreach (CandidateRecord candidate in candidates ?? Enumerable.Empty<CandidateRecord>())
             {
@@ -272,11 +340,13 @@ namespace AutoTranslator_Core.Workflow.Analysis
                     candidate.ContextJson ?? string.Empty) ?? new XmlWorkflowCandidateContext();
                 string lookup = CreateTranslationLookupKey(
                     bucket, context.DefType, candidate.TranslationEntryKey);
-                if (!existing.TryGetValue(lookup, out DetectedTranslationRecord translation)) continue;
-                detected.Add(CloneDetectedTranslation(translation, candidate.CandidateId));
+                DetectedTranslationRecord translation = FindExistingTranslation(
+                    target, existing, lookup, candidate.CandidateId);
+                if (translation != null) detected.Add(translation);
             }
             return detected;
         }
+
 
         private static void ReadFile(
             ModAnalysisTarget target,
@@ -303,7 +373,9 @@ namespace AutoTranslator_Core.Workflow.Analysis
                     context,
                     reportProgress,
                     defInheritanceIndex,
-                    warning => result.Diagnostics.Add(relativePath + ": " + warning));
+                    warning => result.Diagnostics.Add(relativePath + ": " + warning),
+                    target.DefXmlScope?.LoadOrder ?? 0,
+                    target.DefXmlScope?.Applies);
             Dictionary<string, XmlWorkflowCandidateContext> xmlContexts =
                 BuildXmlCandidateContexts(policyCandidates);
 
@@ -313,17 +385,24 @@ namespace AutoTranslator_Core.Workflow.Analysis
                 cancellationToken.ThrowIfCancellationRequested();
                 TranslationPolicyClassification policyClassification =
                     TranslationPolicyClassifier.Classify(policyCandidate);
+                if (policyClassification.Decision != TranslationPolicyDecision.HardDeny &&
+                    LanguageDetector.LooksLikeTargetChineseSource(policyCandidate.SourceText, targetLanguage))
+                {
+                    policyClassification.Decision = TranslationPolicyDecision.HardDeny;
+                    policyClassification.ReasonCode = WorkflowIdentity.SourceAlreadyTargetLanguageReason;
+                }
                 CandidateClassification classification = ToWorkflowClassification(
                     policyClassification.Decision);
                 byte flags = ClassificationFlagsCodec.Set(0, ClassificationLayer.Xml, classification);
                 string locator = CreateStableXmlLocator(policyCandidate);
                 string sourceText = policyCandidate.SourceText;
+                string candidateId = WorkflowIdentity.CreateCandidateId(
+                    target.Snapshot.ModIdentity, CandidateSourceDomain.Xml, policyCandidate.Bucket.ToString(), locator);
                 XmlWorkflowCandidateContext xmlContext = xmlContexts[policyCandidate.CandidateId];
                 xmlContext.PolicyReasonCode = policyClassification.ReasonCode;
                 result.Candidates.Add(new CandidateRecord
                 {
-                    CandidateId = WorkflowIdentity.CreateCandidateId(
-                        target.Snapshot.ModIdentity, CandidateSourceDomain.Xml, policyCandidate.Bucket.ToString(), locator),
+                    CandidateId = candidateId,
                     PackageId = target.Snapshot.PackageId,
                     ModIdentity = target.Snapshot.ModIdentity,
                     ModVersionFingerprint = target.Snapshot.VersionFingerprint,
@@ -351,13 +430,9 @@ namespace AutoTranslator_Core.Workflow.Analysis
                 });
                 string translationLookup = CreateTranslationLookupKey(
                     policyCandidate.Bucket, policyCandidate.DefType, policyCandidate.KeyOrPath);
-                if (existingTranslations.TryGetValue(translationLookup, out DetectedTranslationRecord detected))
-                {
-                    result.DetectedTranslations.Add(CloneDetectedTranslation(
-                        detected,
-                        WorkflowIdentity.CreateCandidateId(
-                            target.Snapshot.ModIdentity, CandidateSourceDomain.Xml, policyCandidate.Bucket.ToString(), locator)));
-                }
+                DetectedTranslationRecord detected = FindExistingTranslation(
+                    target, existingTranslations, translationLookup, candidateId);
+                if (detected != null) result.DetectedTranslations.Add(detected);
             }
         }
 
@@ -377,24 +452,9 @@ namespace AutoTranslator_Core.Workflow.Analysis
 
         private static bool IsAlreadyInTargetLanguage(string text, TargetLanguage targetLanguage)
         {
-            if (LanguageDetector.LooksLikeTargetLanguage(text, targetLanguage)) return true;
-            if (targetLanguage != TargetLanguage.Simplified &&
-                targetLanguage != TargetLanguage.Traditional) return false;
-            if (string.IsNullOrWhiteSpace(text) ||
-                LanguageDetector.HasWrongChineseVariant(text, targetLanguage)) return false;
-
-            int han = 0;
-            int kana = 0;
-            int otherLetters = 0;
-            foreach (char value in text)
-            {
-                if (!char.IsLetter(value)) continue;
-                if (value >= '\u4E00' && value <= '\u9FFF') han++;
-                else if ((value >= '\u3040' && value <= '\u30FF')) kana++;
-                else otherLetters++;
-            }
-            int letters = han + kana + otherLetters;
-            return han >= 2 && kana == 0 && letters > 0 && han * 100 / letters >= 35;
+            if (targetLanguage == TargetLanguage.Simplified || targetLanguage == TargetLanguage.Traditional)
+                return LanguageDetector.LooksLikeTargetChineseSource(text, targetLanguage);
+            return LanguageDetector.LooksLikeTargetLanguage(text, targetLanguage);
         }
 
         private static Dictionary<string, XmlWorkflowCandidateContext> BuildXmlCandidateContexts(
@@ -481,25 +541,6 @@ namespace AutoTranslator_Core.Workflow.Analysis
         {
             Dictionary<string, DetectedTranslationRecord> result =
                 new Dictionary<string, DetectedTranslationRecord>(StringComparer.Ordinal);
-            if (target.NativeTranslations != null)
-            {
-                foreach (NativeTranslationEntry entry in target.NativeTranslations)
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    string lookup = entry.Bucket + "\n" + entry.DefType + "\n" + entry.EntryKey;
-                    TranslationOrigin origin = entry.ModIdentity == target.Snapshot.ModIdentity
-                        ? TranslationOrigin.ModNative : TranslationOrigin.ThirdParty;
-                    if (result.TryGetValue(lookup, out DetectedTranslationRecord existing) &&
-                        (int)existing.Origin > (int)origin) continue;
-                    result[lookup] = new DetectedTranslationRecord
-                    {
-                        TargetLanguage = target.TargetLanguage, Text = entry.Text, Origin = origin,
-                        SourcePackageId = entry.PackageId, SourceFileRelativePath = entry.SourceFile,
-                        SourceEntryKey = entry.EntryKey
-                    };
-                }
-                return result;
-            }
             foreach (string directory in target.TargetTranslationDirectories ?? new List<string>())
             {
                 if (!Directory.Exists(directory)) continue;
@@ -525,7 +566,11 @@ namespace AutoTranslator_Core.Workflow.Analysis
                             string lookup = CreateTranslationLookupKey(
                                 entry.Bucket, entry.DefType, entry.KeyOrPath);
                             if (result.TryGetValue(lookup, out DetectedTranslationRecord current) &&
-                                (int)current.Origin > (int)origin)
+                                ((int)current.Origin > (int)origin ||
+                                 (current.SourceFileRelativePath == relative &&
+                                  QuestTranslationPath.IsQuestDefType(entry.DefType) &&
+                                  QuestTranslationPath.HasSlateRefSuffix(current.SourceEntryKey) &&
+                                  !QuestTranslationPath.HasSlateRefSuffix(entry.KeyOrPath))))
                                 continue;
                             result[lookup] = new DetectedTranslationRecord
                             {
@@ -551,22 +596,48 @@ namespace AutoTranslator_Core.Workflow.Analysis
             string defType,
             string keyOrPath)
         {
+            return CreateTranslationLookupKey(bucket.ToString(), defType, keyOrPath);
+        }
+
+        internal static string CreateTranslationLookupKey(string bucket, string defType, string keyOrPath)
+        {
+            if (bucket == nameof(TranslationPolicyBucket.DefInjected) && QuestTranslationPath.IsQuestDefType(defType))
+                keyOrPath = QuestTranslationPath.LegacyKey(keyOrPath);
             return bucket + "\n" + (defType ?? string.Empty) + "\n" + (keyOrPath ?? string.Empty);
         }
 
-        private static DetectedTranslationRecord CloneDetectedTranslation(
-            DetectedTranslationRecord source,
-            string candidateId)
+        private static DetectedTranslationRecord FindExistingTranslation(
+            ModAnalysisTarget target, IDictionary<string, DetectedTranslationRecord> fallback,
+            string lookup, string candidateId)
         {
+            if (target.NativeTranslations != null)
+            {
+                NativeTranslationEntry entry = target.NativeTranslations.Find(target.Snapshot.ModIdentity, lookup);
+                if (entry == null) return null;
+                return new DetectedTranslationRecord
+                {
+                    CandidateId = candidateId,
+                    TargetLanguage = target.TargetLanguage,
+                    Text = entry.Text,
+                    TextHash = entry.TextHash,
+                    Origin = entry.ModIdentity == target.Snapshot.ModIdentity
+                        ? TranslationOrigin.ModNative : TranslationOrigin.ThirdParty,
+                    SourcePackageId = entry.PackageId,
+                    SourceFileRelativePath = entry.SourceFile,
+                    SourceEntryKey = entry.EntryKey
+                };
+            }
+
+            if (!fallback.TryGetValue(lookup, out DetectedTranslationRecord source)) return null;
             return new DetectedTranslationRecord
             {
-                CandidateId = candidateId ?? string.Empty,
-                TargetLanguage = source?.TargetLanguage ?? string.Empty,
-                Text = source?.Text ?? string.Empty,
-                Origin = source?.Origin ?? TranslationOrigin.None,
-                SourcePackageId = source?.SourcePackageId ?? string.Empty,
-                SourceFileRelativePath = source?.SourceFileRelativePath ?? string.Empty,
-                SourceEntryKey = source?.SourceEntryKey ?? string.Empty
+                CandidateId = candidateId,
+                TargetLanguage = source.TargetLanguage,
+                Text = source.Text,
+                Origin = source.Origin,
+                SourcePackageId = source.SourcePackageId,
+                SourceFileRelativePath = source.SourceFileRelativePath,
+                SourceEntryKey = source.SourceEntryKey
             };
         }
 
@@ -850,10 +921,25 @@ namespace AutoTranslator_Core.Workflow.Analysis
             AutoTranslatorSettings.AddDebugLog(
                 "workflow.analysis-step selectedMods=" + (mods?.Count ?? 0) +
                 " domain=" + _analyzer.SourceDomain + " forced=" + forceAnalysis);
+            Stopwatch preparation = Stopwatch.StartNew();
             var failures = new List<Exception>();
+            int selectedCount = mods?.Count ?? 0;
+            AutoTranslatorSettings.AddLog(DomainLabel(_analyzer.SourceDomain) + " · " + AutoTranslatorMod.WfText(
+                $"正在准备 {selectedCount} 个 Mod 的文件",
+                $"preparing files for {selectedCount} mods"));
             List<ModAnalysisTarget> targets = await BuildTargetsAsync(
                 mods, cancellationToken, stageIndex, stageCount, failures);
-            PrepareTargets(targets);
+            if (_analyzer is XmlWorkflowAnalyzer)
+            {
+                ReportStageProgress(stageIndex, stageCount, string.Empty,
+                    AutoTranslatorMod.WfText("准备已加载的 Def 文件", "preparing loaded Def files"),
+                    0, targets.Count);
+                await WorkflowDefXmlScope.AttachAsync(targets, cancellationToken);
+            }
+            PrepareTargets(targets, cancellationToken);
+            AutoTranslatorSettings.AddLog(DomainLabel(_analyzer.SourceDomain) + " · " + AutoTranslatorMod.WfText(
+                $"文件和数据库准备 {preparation.Elapsed.TotalSeconds:F1} 秒",
+                $"prepared files and database in {preparation.Elapsed.TotalSeconds:F1}s"));
             try
             {
                 await RunLaneAsync(
@@ -869,17 +955,25 @@ namespace AutoTranslator_Core.Workflow.Analysis
         {
             if (!(_analyzer is XmlWorkflowAnalyzer xmlAnalyzer)) return;
             List<ModAnalysisTarget> targets = await BuildTargetsAsync(mods, cancellationToken, 0, 1);
-            PrepareTargets(targets);
+            PrepareTargets(targets, cancellationToken);
             await Task.Run(() =>
             {
-                foreach (ModAnalysisTarget target in targets)
+                if (targets.Count == 0) return;
+                using (var writer = _repository.OpenAnalysisWriter(targets[0].TargetLanguage, true))
                 {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    var diagnostics = new List<string>();
-                    var detected = xmlAnalyzer.DetectExistingTranslations(target,
-                        _repository.GetCandidates(new[] { target.Snapshot.ModIdentity }, target.TargetLanguage),
-                        cancellationToken, diagnostics);
-                    PersistDetectedTranslations(target, detected);
+                    foreach (ModAnalysisTarget target in targets)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        AnalysisTranslationState state = _repository.ReadAnalysisTranslationState(
+                            target.Snapshot.ModIdentity, target.TargetLanguage);
+                        var diagnostics = new List<string>();
+                        var detected = xmlAnalyzer.DetectExistingTranslations(target,
+                            state.XmlCandidates, cancellationToken, diagnostics);
+                        WorkflowRepository.TranslationChanges changes = writer.PlanTranslations(
+                            state, detected, cancellationToken);
+                        if (changes.HasChanges)
+                            writer.SaveTranslations(target.Snapshot.ModIdentity, changes, cancellationToken);
+                    }
                 }
             }, cancellationToken);
         }
@@ -947,7 +1041,7 @@ namespace AutoTranslator_Core.Workflow.Analysis
             }, cancellationToken);
         }
 
-        private void PrepareTargets(IList<ModAnalysisTarget> targets)
+        private void PrepareTargets(IList<ModAnalysisTarget> targets, CancellationToken cancellationToken)
         {
             List<ModAnalysisTarget> validTargets = (targets ?? new List<ModAnalysisTarget>())
                 .Where(target => target?.Snapshot != null)
@@ -966,12 +1060,16 @@ namespace AutoTranslator_Core.Workflow.Analysis
                         duplicate.Key + "': " + string.Join(" | ", roots));
                 }
             }
-            var translationsByLanguage = validTargets.Select(target => target.TargetLanguage)
-                .Distinct(StringComparer.Ordinal).ToDictionary(language => language,
-                    language => _repository.GetNativeTranslations(language), StringComparer.Ordinal);
+            var translationsByLanguage = _analyzer.SourceDomain == CandidateSourceDomain.Xml
+                ? validTargets.Select(target => target.TargetLanguage).Distinct(StringComparer.Ordinal)
+                    .ToDictionary(language => language, language => new NativeTranslationIndex(
+                        _repository.GetNativeTranslations(language), cancellationToken), StringComparer.Ordinal)
+                : null;
             foreach (ModAnalysisTarget target in validTargets)
             {
-                target.NativeTranslations = translationsByLanguage[target.TargetLanguage];
+                cancellationToken.ThrowIfCancellationRequested();
+                if (translationsByLanguage != null)
+                    target.NativeTranslations = translationsByLanguage[target.TargetLanguage];
                 _repository.UpsertMod(target.Snapshot);
                 _repository.ReplaceModFiles(
                     target.Snapshot.ModIdentity, target.Snapshot.VersionFingerprint, target.Files);
@@ -986,166 +1084,32 @@ namespace AutoTranslator_Core.Workflow.Analysis
             int stageIndex,
             int stageCount)
         {
-            if (targets == null) return;
-            if (analyzer.SourceDomain == CandidateSourceDomain.Dll && targets.Count > 1)
-            {
-                await RunDllTargetsConcurrentlyAsync(
-                    targets,
-                    analyzer,
-                    forceAnalysis,
-                    cancellationToken,
-                    stageIndex,
-                    stageCount);
-                return;
-            }
-            List<Exception> failures = new List<Exception>();
-            int completedTargets = 0;
-            for (int targetIndex = 0; targetIndex < targets.Count; targetIndex++)
-            {
-                ModAnalysisTarget target = targets[targetIndex];
-                cancellationToken.ThrowIfCancellationRequested();
-                ReportStageProgress(
-                    stageIndex, stageCount,
-                    target?.Snapshot?.DisplayName ?? target?.Snapshot?.PackageId ?? string.Empty,
-                    DomainLabel(analyzer.SourceDomain) + " · " +
-                    AutoTranslatorMod.WfText("开始", "starting"),
-                    targetIndex + 1, targets.Count);
-                string fingerprint = analyzer.CreateAnalysisFingerprint(target);
-                if (!forceAnalysis && _repository.HasSuccessfulAnalysis(
-                        target.Snapshot.ModIdentity, target.Snapshot.VersionFingerprint,
-                        analyzer.SourceDomain, fingerprint))
-                {
-                    AutoTranslatorSettings.AddDebugLog(
-                        "workflow.analysis skip mod=" + target.Snapshot.PackageId +
-                        " domain=" + analyzer.SourceDomain + " reason=fingerprint-match");
-                    AutoTranslatorSettings.AddLog(
-                        "↷ " + DomainLabel(analyzer.SourceDomain) + " " + (targetIndex + 1) +
-                        "/" + targets.Count + " · " + target.Snapshot.DisplayName +
-                        " (" + target.Snapshot.PackageId + ") · " +
-                        AutoTranslatorMod.WfText("结果仍然有效，已跳过重算", "result still valid; recomputation skipped"));
-                    if (analyzer.SourceDomain == CandidateSourceDomain.Xml && analyzer is XmlWorkflowAnalyzer xmlAnalyzer)
-                    {
-                        List<string> diagnostics = new List<string>();
-                        List<DetectedTranslationRecord> detected = xmlAnalyzer.DetectExistingTranslations(
-                            target,
-                            _repository.GetCandidates(
-                                new[] { target.Snapshot.ModIdentity }, target.TargetLanguage),
-                            cancellationToken,
-                            diagnostics);
-                        PersistDetectedTranslations(target, detected);
-                        AutoTranslatorSettings.AddDebugLog(
-                            "workflow.analysis translation-overlay refresh mod=" + target.Snapshot.PackageId +
-                            " detected=" + detected.Count + " diagnostics=" + diagnostics.Count);
-                    }
-                    WorkflowTaskCoordinator.Instance.NotifyWorkbenchDataChanged();
-                    completedTargets++;
-                    ReportStageProgress(
-                        stageIndex, stageCount,
-                        target.Snapshot.DisplayName,
-                        DomainLabel(analyzer.SourceDomain) + " · " +
-                        AutoTranslatorMod.WfText("跳过", "skipped"),
-                        targetIndex + 1, targets.Count, true);
-                    continue;
-                }
-
-                Guid runId = Guid.NewGuid();
-                bool targetFailed = false;
-                try
-                {
-                    AutoTranslatorSettings.AddDebugLog(
-                        "workflow.analysis start mod=" + target.Snapshot.PackageId +
-                        " domain=" + analyzer.SourceDomain + " forced=" + forceAnalysis);
-                    AutoTranslatorSettings.AddLog(
-                        "▶ " + DomainLabel(analyzer.SourceDomain) + " " + (targetIndex + 1) +
-                        "/" + targets.Count + " · " + target.Snapshot.DisplayName +
-                        " (" + target.Snapshot.PackageId + ")");
-                    AnalyzerResult result = await Task.Run(() => analyzer.Analyze(
-                        target,
-                        cancellationToken,
-                        (itemProgress, detail) => ReportStageProgress(
-                            stageIndex,
-                            stageCount,
-                            target.Snapshot.DisplayName,
-                            detail,
-                            targetIndex + 1,
-                            targets.Count,
-                            false,
-                            itemProgress,
-                            DomainLabel(analyzer.SourceDomain))), cancellationToken);
-                    cancellationToken.ThrowIfCancellationRequested();
-                    _repository.SaveAnalysisResult(
-                        runId, target.Snapshot.ModIdentity, target.Snapshot.VersionFingerprint,
-                        analyzer.SourceDomain,
-                        result.AnalyzerVersion, result.AnalysisFingerprint, forceAnalysis,
-                        result.Candidates, result.Diagnostics);
-                    if (analyzer.SourceDomain == CandidateSourceDomain.Xml)
-                        PersistDetectedTranslations(target, result.DetectedTranslations);
-                    AutoTranslatorSettings.AddDebugLog(
-                        "workflow.analysis complete mod=" + target.Snapshot.PackageId +
-                        " domain=" + analyzer.SourceDomain + " candidates=" + result.Candidates.Count +
-                        " diagnostics=" + result.Diagnostics.Count);
-                    AutoTranslatorSettings.AddLog(
-                        "✓ " + DomainLabel(analyzer.SourceDomain) + " " + (targetIndex + 1) +
-                        "/" + targets.Count + " · " + target.Snapshot.DisplayName +
-                        AutoTranslatorMod.WfText(" · 完成，候选 ", " · complete, candidates ") +
-                        result.Candidates.Count +
-                        AutoTranslatorMod.WfText("，诊断 ", ", diagnostics ") + result.Diagnostics.Count);
-                }
-                catch (OperationCanceledException) { throw; }
-                catch (Exception ex)
-                {
-                    targetFailed = true;
-                    _repository.SaveAnalysisFailure(
-                        runId, target.Snapshot.ModIdentity, target.Snapshot.VersionFingerprint,
-                        analyzer.SourceDomain,
-                        analyzer.Version, fingerprint, forceAnalysis, ex);
-                    failures.Add(new ModDomainAnalysisException(
-                        target.Snapshot.ModIdentity, target.Snapshot.DisplayName,
-                        analyzer.SourceDomain, ex));
-                    AutoTranslatorSettings.AddDebugLog(
-                        "workflow.analysis failed mod=" + target.Snapshot.PackageId +
-                        " domain=" + analyzer.SourceDomain + " error=" + ex.Message);
-                    AutoTranslatorSettings.AddLog(
-                        "✗ " + DomainLabel(analyzer.SourceDomain) + " " + (targetIndex + 1) +
-                        "/" + targets.Count + " · " + target.Snapshot.DisplayName +
-                        AutoTranslatorMod.WfText(" · 失败：", " · failed: ") + ex.Message);
-                }
-                WorkflowTaskCoordinator.Instance.NotifyWorkbenchDataChanged();
-                completedTargets++;
-                ReportStageProgress(
-                    stageIndex, stageCount,
-                    target.Snapshot.DisplayName,
-                    DomainLabel(analyzer.SourceDomain) + " · " +
-                    (targetFailed
-                        ? AutoTranslatorMod.WfText("任务失败", "failed")
-                        : AutoTranslatorMod.WfText("完成", "complete")),
-                    targetIndex + 1, targets.Count, true);
-            }
-            if (failures.Count > 0) throw new AggregateException(failures);
-        }
-
-        private async Task RunDllTargetsConcurrentlyAsync(
-            IList<ModAnalysisTarget> targets,
-            IWorkflowAnalyzer analyzer,
-            bool forceAnalysis,
-            CancellationToken cancellationToken,
-            int stageIndex,
-            int stageCount)
-        {
-            int totalTargets = targets?.Count ?? 0;
+            // Target preparation checks conflicting roots before the queue drops duplicates.
+            targets = targets.GroupBy(target => target.Snapshot.ModIdentity, StringComparer.Ordinal)
+                .Select(group => group.Last())
+                .ToList();
+            int totalTargets = targets.Count;
             if (totalTargets == 0) return;
-            int workerLimit = AutoTranslatorMod.Settings?.GetResolvedDllAnalysisMaxConcurrency() ??
-                              AutoTranslatorSettings.GetDefaultDllAnalysisMaxConcurrency();
-            workerLimit = Math.Max(1, Math.Min(workerLimit, totalTargets));
+            Stopwatch laneTimer = Stopwatch.StartNew();
+            int baseConcurrency = analyzer.SourceDomain == CandidateSourceDomain.Dll
+                ? AutoTranslatorMod.Settings?.GetResolvedDllAnalysisMaxConcurrency() ??
+                    AutoTranslatorSettings.GetDefaultDllAnalysisMaxConcurrency()
+                : AutoTranslatorSettings.DefaultAnalysisBaseConcurrency;
+            int workerLimit = Math.Min(totalTargets, baseConcurrency + totalTargets / 100);
+            bool isConcurrentStage = workerLimit > 1;
+            var xmlAnalyzer = analyzer as XmlWorkflowAnalyzer;
             AutoTranslatorSettings.AddLog(
                 "▶ " + DomainLabel(analyzer.SourceDomain) +
-                AutoTranslatorMod.WfText(" · 多 Mod 并发启动：", " · concurrent Mods started: ") +
-                workerLimit + "/" + totalTargets);
+                AutoTranslatorMod.WfText(" · 并发路数 ", " · workers ") + workerLimit +
+                AutoTranslatorMod.WfText("，本批 Mod ", ", Mods in batch ") + totalTargets);
             AutoTranslatorSettings.AddDebugLog(
                 "workflow.analysis concurrent-mods domain=" + analyzer.SourceDomain +
                 " targets=" + totalTargets + " workers=" + workerLimit);
 
-            var repositoryGate = new SemaphoreSlim(1, 1);
+            Dictionary<string, AnalysisRunCacheEntry> cachedRuns = forceAnalysis
+                ? null
+                : _repository.GetAnalysisRunCache(
+                    targets.Select(target => target.Snapshot.ModIdentity).ToList(), analyzer.SourceDomain);
             var progressGate = new object();
             var failures = new List<Exception>();
             var targetProgress = new double[totalTargets];
@@ -1153,64 +1117,56 @@ namespace AutoTranslator_Core.Workflow.Analysis
             int nextTarget = -1;
             int completedTargets = 0;
             int activeTargets = 0;
-            long progressSequence = 0L;
+            int reusedTargets = 0;
+            int refreshedCachedTargets = 0;
+            int loggedFailureDetails = 0;
+            double totalProgress = 0d;
+            int safeStageCount = Math.Max(1, stageCount);
+            int currentStageIndex = Math.Max(0, stageIndex) + 1;
+            string stageName = DomainLabel(analyzer.SourceDomain);
 
             Action<int, bool, bool, double, string> publishProgress =
                 (targetIndex, starting, finished, itemProgress, detail) =>
                 {
-                    int completedSnapshot;
-                    int activeSnapshot;
-                    double aggregateProgress;
-                    string currentMod;
-                    string currentDetail;
-                    long sequenceSnapshot;
                     lock (progressGate)
                     {
                         if (starting) activeTargets++;
-                        if (itemProgress >= 0d)
-                            targetProgress[targetIndex] = Math.Max(
-                                targetProgress[targetIndex],
-                                Math.Max(0d, Math.Min(1d, itemProgress)));
+                        double previousProgress = targetProgress[targetIndex];
+                        double nextProgress = Math.Max(previousProgress, Math.Min(1d, itemProgress));
+                        targetProgress[targetIndex] = nextProgress;
+                        totalProgress += nextProgress - previousProgress;
                         if (finished && !targetFinished[targetIndex])
                         {
                             targetFinished[targetIndex] = true;
                             completedTargets++;
                             activeTargets = Math.Max(0, activeTargets - 1);
                         }
-                        completedSnapshot = completedTargets;
-                        activeSnapshot = activeTargets;
-                        aggregateProgress = targetProgress.Sum() / totalTargets;
-                        currentMod = activeSnapshot > 0
+                        string modName = targets[targetIndex].Snapshot.DisplayName;
+                        string currentMod = isConcurrentStage && activeTargets > 0
                             ? AutoTranslatorMod.WfText(
                                 "并发处理中 ", "processing concurrently ") +
-                              activeSnapshot + AutoTranslatorMod.WfText(" 个 Mod", " Mods")
-                            : targets[targetIndex].Snapshot.DisplayName;
-                        currentDetail = targets[targetIndex].Snapshot.DisplayName + " · " + detail;
-                        sequenceSnapshot = ++progressSequence;
+                              activeTargets + AutoTranslatorMod.WfText(" 个 Mod", " Mods")
+                            : modName;
+                        // Publish in order so each stage can start with fresh progress.
+                        WorkflowTaskCoordinator.Instance.ReportProgress(
+                            (currentStageIndex - 1) * (long)totalTargets + completedTargets,
+                            safeStageCount * (long)totalTargets,
+                            currentMod,
+                            modName + " · " + detail,
+                            isConcurrentStage ? completedTargets : targetIndex + 1,
+                            totalTargets,
+                            writeRuntimeLog: false,
+                            currentStageIndex: currentStageIndex,
+                            totalStages: safeStageCount,
+                            currentStageName: stageName,
+                            subProgressRatio: isConcurrentStage ? totalProgress / totalTargets : nextProgress,
+                            activeItemCount: activeTargets,
+                            isConcurrentStage: isConcurrentStage);
                     }
-
-                    int safeStageCount = Math.Max(1, stageCount);
-                    long completedUnits = Math.Max(0, stageIndex) * (long)totalTargets +
-                                          completedSnapshot;
-                    WorkflowTaskCoordinator.Instance.ReportProgress(
-                        completedUnits,
-                        safeStageCount * (long)totalTargets,
-                        currentMod,
-                        currentDetail,
-                        completedSnapshot,
-                        totalTargets,
-                        0L,
-                        0L,
-                        false,
-                        Math.Max(0, stageIndex) + 1,
-                        safeStageCount,
-                        DomainLabel(analyzer.SourceDomain),
-                        aggregateProgress,
-                        activeSnapshot,
-                        true,
-                        sequenceSnapshot);
                 };
 
+            var writer = _repository.OpenAnalysisWriter(targets[0].TargetLanguage, xmlAnalyzer != null);
+            var writeGate = new SemaphoreSlim(1, 1);
             Task[] workers = Enumerable.Range(0, workerLimit).Select(_ => Task.Run(async () =>
             {
                 while (true)
@@ -1219,7 +1175,7 @@ namespace AutoTranslator_Core.Workflow.Analysis
                     int targetIndex = Interlocked.Increment(ref nextTarget);
                     if (targetIndex >= totalTargets) return;
                     ModAnalysisTarget target = targets[targetIndex];
-                    AutoTranslatorSettings.AddLog(
+                    AutoTranslatorSettings.AddDebugLog(
                         "• " + DomainLabel(analyzer.SourceDomain) + " " + (targetIndex + 1) +
                         "/" + totalTargets + " · " + target.Snapshot.DisplayName +
                         " (" + target.Snapshot.PackageId + ") · " +
@@ -1239,7 +1195,6 @@ namespace AutoTranslator_Core.Workflow.Analysis
                     try
                     {
                         fingerprint = analyzer.CreateAnalysisFingerprint(target);
-                        bool hasCurrentResult;
                         publishProgress(
                             targetIndex,
                             false,
@@ -1247,25 +1202,52 @@ namespace AutoTranslator_Core.Workflow.Analysis
                             0d,
                             DomainLabel(analyzer.SourceDomain) + " · " +
                             AutoTranslatorMod.WfText("检查现有分析结果", "checking existing analysis"));
-                        await repositoryGate.WaitAsync(cancellationToken);
-                        try
-                        {
-                            hasCurrentResult = !forceAnalysis && _repository.HasSuccessfulAnalysis(
-                                target.Snapshot.ModIdentity,
-                                target.Snapshot.VersionFingerprint,
-                                analyzer.SourceDomain,
-                                fingerprint);
-                        }
-                        finally
-                        {
-                            repositoryGate.Release();
-                        }
+                        string modIdentity = target.Snapshot.ModIdentity;
+                        bool hasCurrentResult = cachedRuns != null &&
+                            cachedRuns.TryGetValue(modIdentity, out AnalysisRunCacheEntry cached) &&
+                            cached.VersionFingerprint == target.Snapshot.VersionFingerprint &&
+                            cached.AnalysisFingerprint == fingerprint && cached.TargetLanguage == target.TargetLanguage;
 
                         if (hasCurrentResult)
                         {
+                            if (xmlAnalyzer != null)
+                            {
+                                Stopwatch refreshTimer = Stopwatch.StartNew();
+                                AnalysisTranslationState state = _repository.ReadAnalysisTranslationState(
+                                    modIdentity, target.TargetLanguage);
+                                long readMs = refreshTimer.ElapsedMilliseconds;
+                                var diagnostics = new List<string>();
+                                List<DetectedTranslationRecord> detected = xmlAnalyzer.DetectExistingTranslations(
+                                    target, state.XmlCandidates, cancellationToken, diagnostics);
+                                WorkflowRepository.TranslationChanges changes = writer.PlanTranslations(
+                                    state, detected, cancellationToken);
+                                long compareMs = refreshTimer.ElapsedMilliseconds - readMs;
+                                long refreshWriteWaitMs = 0;
+                                long saveMs = 0;
+                                if (changes.HasChanges)
+                                {
+                                    refreshTimer.Restart();
+                                    await writeGate.WaitAsync(cancellationToken);
+                                    refreshWriteWaitMs = refreshTimer.ElapsedMilliseconds;
+                                    try
+                                    {
+                                        refreshTimer.Restart();
+                                        writer.SaveTranslations(modIdentity, changes, cancellationToken);
+                                        saveMs = refreshTimer.ElapsedMilliseconds;
+                                        Interlocked.Increment(ref refreshedCachedTargets);
+                                    }
+                                    finally { writeGate.Release(); }
+                                }
+                                AutoTranslatorSettings.AddDebugLog(
+                                    "workflow.analysis translation-overlay refresh mod=" + target.Snapshot.PackageId +
+                                    " detected=" + detected.Count + " changed=" + changes.HasChanges +
+                                    " read_ms=" + readMs + " compare_ms=" + compareMs +
+                                    " write_wait_ms=" + refreshWriteWaitMs + " save_ms=" + saveMs);
+                            }
                             AutoTranslatorSettings.AddDebugLog(
                                 "workflow.analysis skip mod=" + target.Snapshot.PackageId +
                                 " domain=" + analyzer.SourceDomain + " reason=fingerprint-match");
+                            Interlocked.Increment(ref reusedTargets);
                             AutoTranslatorSettings.AddLog(
                                 "↷ " + DomainLabel(analyzer.SourceDomain) + " " + (targetIndex + 1) +
                                 "/" + totalTargets + " · " + target.Snapshot.DisplayName +
@@ -1280,19 +1262,19 @@ namespace AutoTranslator_Core.Workflow.Analysis
                                 1d,
                                 DomainLabel(analyzer.SourceDomain) + " · " +
                                 AutoTranslatorMod.WfText("跳过", "skipped"));
-                            WorkflowTaskCoordinator.Instance.NotifyWorkbenchDataChanged();
                             continue;
                         }
 
                         AutoTranslatorSettings.AddDebugLog(
                             "workflow.analysis start mod=" + target.Snapshot.PackageId +
                             " domain=" + analyzer.SourceDomain + " forced=" + forceAnalysis +
-                            " concurrentModWorker=true");
+                            " concurrentModWorker=" + isConcurrentStage);
                         AutoTranslatorSettings.AddLog(
                             "▶ " + DomainLabel(analyzer.SourceDomain) + " " + (targetIndex + 1) +
                             "/" + totalTargets + " · " + target.Snapshot.DisplayName +
                             " (" + target.Snapshot.PackageId + ")");
-                        AnalyzerResult result = await Task.Run(() => analyzer.Analyze(
+                        Stopwatch phaseTimer = Stopwatch.StartNew();
+                        AnalyzerResult result = analyzer.Analyze(
                             target,
                             cancellationToken,
                             (itemProgress, detail) =>
@@ -1306,66 +1288,77 @@ namespace AutoTranslator_Core.Workflow.Analysis
                                     false,
                                     analysisProgress,
                                     detail);
-                            }), cancellationToken);
+                            });
                         cancellationToken.ThrowIfCancellationRequested();
+                        string resultFingerprint = WorkflowIdentity.CreateAnalysisResultFingerprint(result.Candidates);
+                        string diagnosticsJson = WorkflowRepository.SerializeAnalysisDiagnostics(result.Diagnostics);
+                        long analysisMs = phaseTimer.ElapsedMilliseconds;
 
                         publishProgress(
                             targetIndex,
                             false,
                             false,
-                            0.99d,
+                            0.98d,
                             DomainLabel(analyzer.SourceDomain) + " · " +
-                            AutoTranslatorMod.WfText("保存分析结果", "saving analysis result"));
-                        AutoTranslatorSettings.AddLog(
-                            "▶ " + DomainLabel(analyzer.SourceDomain) + " " + (targetIndex + 1) +
-                            "/" + totalTargets + " · " + target.Snapshot.DisplayName +
-                            AutoTranslatorMod.WfText(" · 保存分析结果", " · saving analysis result"));
-                        AutoTranslatorSettings.AddDebugLog(
-                            "workflow.analysis save-start mod=" + target.Snapshot.PackageId +
-                            " domain=" + analyzer.SourceDomain +
-                            " candidates=" + result.Candidates.Count);
-                        await repositoryGate.WaitAsync(cancellationToken);
+                            AutoTranslatorMod.WfText("等待保存结果", "waiting to save results"));
+                        phaseTimer.Restart();
+                        await writeGate.WaitAsync(cancellationToken);
+                        long writeWaitMs = phaseTimer.ElapsedMilliseconds;
                         try
                         {
                             cancellationToken.ThrowIfCancellationRequested();
-                            _repository.SaveAnalysisResult(
-                                runId,
-                                target.Snapshot.ModIdentity,
-                                target.Snapshot.VersionFingerprint,
-                                analyzer.SourceDomain,
-                                result.AnalyzerVersion,
-                                result.AnalysisFingerprint,
-                                forceAnalysis,
-                                result.Candidates,
-                                result.Diagnostics);
+                            publishProgress(
+                                targetIndex,
+                                false,
+                                false,
+                                0.99d,
+                                DomainLabel(analyzer.SourceDomain) + " · " +
+                                AutoTranslatorMod.WfText("保存分析结果", "saving analysis result"));
+                            AutoTranslatorSettings.AddDebugLog(
+                                "workflow.analysis save-start mod=" + target.Snapshot.PackageId +
+                                " domain=" + analyzer.SourceDomain +
+                                " candidates=" + result.Candidates.Count);
+                            phaseTimer.Restart();
+                            writer.Save(runId, modIdentity, target.Snapshot.VersionFingerprint,
+                                analyzer.SourceDomain, forceAnalysis, result, resultFingerprint,
+                                diagnosticsJson, cancellationToken);
                         }
                         finally
                         {
-                            repositoryGate.Release();
+                            phaseTimer.Stop();
+                            writeGate.Release();
                         }
                         AutoTranslatorSettings.AddDebugLog(
                             "workflow.analysis complete mod=" + target.Snapshot.PackageId +
                             " domain=" + analyzer.SourceDomain + " candidates=" + result.Candidates.Count +
-                            " diagnostics=" + result.Diagnostics.Count);
+                            " diagnostics=" + result.Diagnostics.Count +
+                            " analysis_ms=" + analysisMs + " write_wait_ms=" + writeWaitMs +
+                            " save_ms=" + phaseTimer.ElapsedMilliseconds);
+                        PublishWorkbenchAnalysisUpdate(target, analyzer, result);
                         AutoTranslatorSettings.AddLog(
                             "✓ " + DomainLabel(analyzer.SourceDomain) + " " + (targetIndex + 1) +
                             "/" + totalTargets + " · " + target.Snapshot.DisplayName +
-                            AutoTranslatorMod.WfText(" · 完成，候选 ", " · complete, candidates ") +
+                            AutoTranslatorMod.WfText(" · 结果已保存，候选 ", " · results saved, candidates ") +
                             result.Candidates.Count +
                             AutoTranslatorMod.WfText("，诊断 ", ", diagnostics ") +
-                            result.Diagnostics.Count);
+                            result.Diagnostics.Count,
+                            resultSaved: true);
                     }
                     catch (OperationCanceledException) { throw; }
                     catch (Exception ex)
                     {
                         targetFailed = true;
+                        if (Interlocked.Exchange(ref loggedFailureDetails, 1) == 0)
+                            AutoTranslatorSettings.AddErrorLog(
+                                DomainLabel(analyzer.SourceDomain) + " · " + target.Snapshot.DisplayName + "\n" + ex,
+                                showMessage: false);
                         Exception reportedFailure = ex;
                         try
                         {
-                            await repositoryGate.WaitAsync(cancellationToken);
+                            await writeGate.WaitAsync(cancellationToken);
                             try
                             {
-                                _repository.SaveAnalysisFailure(
+                                writer.SaveFailure(
                                     runId,
                                     target.Snapshot.ModIdentity,
                                     target.Snapshot.VersionFingerprint,
@@ -1374,10 +1367,11 @@ namespace AutoTranslator_Core.Workflow.Analysis
                                     fingerprint,
                                     forceAnalysis,
                                     ex);
+                                PublishWorkbenchAnalysisUpdate(target, analyzer, null, ex.Message);
                             }
                             finally
                             {
-                                repositoryGate.Release();
+                                writeGate.Release();
                             }
                         }
                         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -1387,7 +1381,7 @@ namespace AutoTranslator_Core.Workflow.Analysis
                         catch (Exception persistenceException)
                         {
                             reportedFailure = new AggregateException(
-                                "DLL analysis failed and its failure record could not be saved.",
+                                analyzer.SourceDomain + " analysis failed and its failure record could not be saved.",
                                 ex,
                                 persistenceException);
                             AutoTranslatorSettings.AddDebugLog(
@@ -1409,7 +1403,6 @@ namespace AutoTranslator_Core.Workflow.Analysis
                             "/" + totalTargets + " · " + target.Snapshot.DisplayName +
                             AutoTranslatorMod.WfText(" · 失败：", " · failed: ") + ex.Message);
                     }
-                    WorkflowTaskCoordinator.Instance.NotifyWorkbenchDataChanged();
                     publishProgress(
                         targetIndex,
                         false,
@@ -1428,9 +1421,52 @@ namespace AutoTranslator_Core.Workflow.Analysis
             }
             finally
             {
-                repositoryGate.Dispose();
+                writer.Dispose();
+                writeGate.Dispose();
+                AutoTranslatorSettings.AddLog(DomainLabel(analyzer.SourceDomain) + " · " + AutoTranslatorMod.WfText(
+                    $"本阶段 {laneTimer.Elapsed.TotalSeconds:F1} 秒，复用 {reusedTargets}/{totalTargets} 个 Mod，其中 {refreshedCachedTargets} 个更新了译文",
+                    $"stage took {laneTimer.Elapsed.TotalSeconds:F1}s, reused {reusedTargets}/{totalTargets} mods, " +
+                    $"updated translations for {refreshedCachedTargets} reused mods"));
             }
             if (failures.Count > 0) throw new AggregateException(failures);
+        }
+
+        private static void PublishWorkbenchAnalysisUpdate(ModAnalysisTarget target,
+            IWorkflowAnalyzer analyzer, AnalyzerResult result, string error = "")
+        {
+            CandidateSourceDomain domain = analyzer.SourceDomain;
+            var summary = new WorkflowAnalysisSourceSummary
+            {
+                SourceDomain = domain,
+                HasRun = true,
+                State = result != null ? WorkflowRunState.Completed : WorkflowRunState.Failed,
+                Freshness = result != null ? AnalysisResultFreshness.Current : AnalysisResultFreshness.Failed,
+                ErrorText = error,
+                AnalyzerVersion = result?.AnalyzerVersion ?? analyzer.Version,
+                CurrentAnalyzerVersion = analyzer.Version,
+                ModVersionFingerprint = target.Snapshot.VersionFingerprint,
+                CurrentModVersionFingerprint = target.Snapshot.VersionFingerprint
+            };
+            if (result != null)
+            {
+                ClassificationLayer layer = domain == CandidateSourceDomain.Xml
+                    ? ClassificationLayer.Xml : ClassificationLayer.Dll;
+                foreach (CandidateRecord candidate in result.Candidates)
+                {
+                    switch (ClassificationFlagsCodec.Get(candidate.ClassificationFlags, layer))
+                    {
+                        case CandidateClassification.NeedsTranslation: summary.NeedsTranslation++; break;
+                        case CandidateClassification.Undetermined: summary.Undetermined++; break;
+                        case CandidateClassification.NoTranslationNeeded: summary.NoTranslationNeeded++; break;
+                    }
+                }
+            }
+            WorkflowTaskCoordinator.Instance.PublishWorkbenchAnalysisUpdate(new WorkflowAnalysisUpdate
+            {
+                ModIdentity = target.Snapshot.ModIdentity,
+                TargetLanguage = target.TargetLanguage,
+                Analysis = summary
+            });
         }
 
         private void ReportStageProgress(
@@ -1462,7 +1498,7 @@ namespace AutoTranslator_Core.Workflow.Analysis
                 totalItems,
                 0L,
                 0L,
-                true,
+                false,
                 Math.Max(0, stageIndex) + 1,
                 safeStageCount,
                 currentStageName ?? DomainLabel(_analyzer.SourceDomain),
@@ -1476,90 +1512,6 @@ namespace AutoTranslator_Core.Workflow.Analysis
                 AutoTranslatorMod.WfText("分析", "analysis");
         }
 
-        private void PersistDetectedTranslations(
-            ModAnalysisTarget target,
-            IList<DetectedTranslationRecord> detectedTranslations)
-        {
-            if (string.IsNullOrWhiteSpace(target.TargetLanguage)) return;
-            detectedTranslations = detectedTranslations ?? new List<DetectedTranslationRecord>();
-            _repository.RemoveMissingExternalTranslations(
-                target.Snapshot.ModIdentity,
-                target.TargetLanguage,
-                detectedTranslations.Select(item => item.CandidateId).ToList());
-            Dictionary<string, CandidateRecord> candidates = _repository.GetCandidates(
-                    new[] { target.Snapshot.ModIdentity }, target.TargetLanguage)
-                .ToDictionary(candidate => candidate.CandidateId, StringComparer.Ordinal);
-            HashSet<string> incompletePackages =
-                _repository.GetIncompleteNativeTranslationPackages(target.TargetLanguage);
-            foreach (DetectedTranslationRecord translation in detectedTranslations)
-            {
-                if (!candidates.TryGetValue(
-                        translation.CandidateId, out CandidateRecord candidate)) continue;
-                bool currentExternal =
-                    candidate.TranslationOrigin == TranslationOrigin.ModNative ||
-                    candidate.TranslationOrigin == TranslationOrigin.ThirdParty;
-                // An unreadable provider is not evidence that its translation lost priority.
-                // Only a fresh reading of this same source may replace its protected value.
-                if (currentExternal &&
-                    candidate.TranslationState == CandidateTranslationState.Translated &&
-                    string.Equals(candidate.SourceTextHashAtTranslation,
-                        candidate.SourceTextHash, StringComparison.Ordinal) &&
-                    incompletePackages.Contains(candidate.TranslationSourcePackageId) &&
-                    !(string.Equals(candidate.TranslationSourcePackageId,
-                          translation.SourcePackageId, StringComparison.OrdinalIgnoreCase) &&
-                      WorkflowPath.Comparer.Equals(candidate.TranslationSourceFileRelativePath,
-                          translation.SourceFileRelativePath) &&
-                      string.Equals(candidate.TranslationSourceEntryKey,
-                          translation.SourceEntryKey, StringComparison.Ordinal)))
-                    continue;
-                // This is a fresh match against the current source and native catalog.
-                // A stale hash invalidates the previous translation, not this new match.
-                bool sameExternalSource = currentExternal &&
-                    candidate.TranslationState == CandidateTranslationState.Translated &&
-                    candidate.TranslationOrigin == translation.Origin &&
-                    string.Equals(
-                        candidate.TranslationHash,
-                        WorkflowIdentity.HashText(translation.Text),
-                        StringComparison.Ordinal) &&
-                    string.Equals(
-                        candidate.TranslationSourceFileRelativePath,
-                        translation.SourceFileRelativePath,
-                        WorkflowPath.Comparison) &&
-                    string.Equals(
-                        candidate.TranslationSourceEntryKey,
-                        translation.SourceEntryKey,
-                        StringComparison.Ordinal);
-                if (sameExternalSource) continue;
-                string failureReason = string.Empty;
-                string failureDetail = string.Empty;
-                if (target.NativeTranslations == null && !AutoTranslatorScanner.TryAcceptTranslatedValue(
-                        translation.Text, candidate.SourceText,
-                        out string ignoredSanitized, out failureReason, out failureDetail))
-                {
-                    if (candidate.TranslationState == CandidateTranslationState.Translated &&
-                        (int)candidate.TranslationOrigin > (int)translation.Origin)
-                        continue;
-                    _repository.SetTranslationValidationFailure(
-                        translation.CandidateId,
-                        translation.TargetLanguage,
-                        string.IsNullOrWhiteSpace(failureDetail) ? failureReason : failureDetail,
-                        translation.Text);
-                    AutoTranslatorSettings.AddDebugLog(
-                        "workflow.analysis external-translation-invalid candidate=" +
-                        translation.CandidateId + " reason=" + failureReason);
-                    continue;
-                }
-                if (currentExternal)
-                    _repository.ResetExternalTranslation(
-                        translation.CandidateId, translation.TargetLanguage);
-                _repository.SaveExternalTranslation(
-                        translation.CandidateId, translation.TargetLanguage, translation.Text,
-                        translation.Origin, translation.SourcePackageId,
-                        translation.SourceFileRelativePath, translation.SourceEntryKey);
-            }
-            _repository.BindObservedGeneratedTranslations(
-                target.Snapshot.ModIdentity, target.TargetLanguage);
-        }
     }
 
     internal sealed class AnalysisWorkflowService

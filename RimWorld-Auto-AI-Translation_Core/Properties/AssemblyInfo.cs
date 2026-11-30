@@ -6,7 +6,7 @@ using System.Runtime.InteropServices;
 
 
 [assembly: AssemblyTitle("RimWorld_Auto_AI_Translation_Core")]
-[assembly: AssemblyDescription("AI Translation Network V4.6 Internal Beta")]
+[assembly: AssemblyDescription("AI Translation Network 4.6")]
 [assembly: AssemblyConfiguration("")]
 [assembly: AssemblyCompany("")]
 [assembly: AssemblyProduct("RimWorld_Auto_AI_Translation_Core")]
@@ -23,3 +23,4 @@ using System.Runtime.InteropServices;
 
 [assembly: AssemblyVersion("4.6.0.0")]
 [assembly: AssemblyFileVersion("4.6.0.0")]
+[assembly: AssemblyInformationalVersion(AutoTranslator_Core.AutoTranslatorMod.BuildVersion)]

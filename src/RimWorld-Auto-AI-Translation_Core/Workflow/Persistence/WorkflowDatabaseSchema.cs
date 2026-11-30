@@ -6,7 +6,7 @@ namespace AutoTranslator_Core.Workflow.Persistence
 {
     internal static class WorkflowDatabaseSchema
     {
-        public const int CurrentVersion = 20;
+        public const int CurrentVersion = 21;
 
         private static readonly IReadOnlyDictionary<int, string[]> Migrations =
             new Dictionary<int, string[]>
@@ -319,6 +319,11 @@ namespace AutoTranslator_Core.Workflow.Persistence
                         FOREIGN KEY(scope_mod_identity) REFERENCES Mods(mod_identity));",
                     @"CREATE INDEX IF NOT EXISTS IX_ReferenceDictionaryEntries_LanguageScope
                         ON ReferenceDictionaryEntries(target_language,scope_mod_identity,enabled);"
+                },
+                [21] = new[]
+                {
+                    @"CREATE INDEX IF NOT EXISTS IX_PendingFileOperations_Recovery
+                        ON PendingFileOperations(target_language) WHERE state IN (0,2);"
                 },
                 [20] = new[]
                 {

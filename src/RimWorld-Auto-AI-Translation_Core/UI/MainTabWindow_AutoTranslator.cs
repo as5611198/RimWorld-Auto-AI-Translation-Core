@@ -29,7 +29,9 @@ namespace AutoTranslator_Core
 
         public override void PreClose()
         {
-            GetMod()?.WriteSettings();
+            AutoTranslatorMod activeMod = GetMod();
+            activeMod?.HideApiKeys();
+            activeMod?.WriteSettings();
             base.PreClose();
         }
 

@@ -36,7 +36,7 @@
   <ATC_UIManager_IgnoreEntryTip>Действует только на эту строку. При игнорировании её сохранённый перевод удаляется. Нажмите ещё раз для отмены.</ATC_UIManager_IgnoreEntryTip>
   <ATC_UIManager_BlockMod>Выключить перевод интерфейса этого мода</ATC_UIManager_BlockMod>
   <ATC_UIManager_ModBlocked>Перевод интерфейса этого мода выключен</ATC_UIManager_ModBlocked>
-  <ATC_UIManager_BlockModTip>Пропускает кнопки, меню и подсказки этого мода. При повторном включении сохранённые переводы снова появятся, а оставшийся записанный текст будет переведён.</ATC_UIManager_BlockModTip>
+  <ATC_UIManager_BlockModTip>Пропускает кнопки, меню и подсказки этого мода. При включённом перехвате интерфейса повторное включение этой настройки возвращает сохранённые переводы. Остальной записанный текст переводится, только если также включён автоперевод.</ATC_UIManager_BlockModTip>
   <ATC_UIManager_Save>Сохранить перевод</ATC_UIManager_Save>
   <ATC_UIManager_Reset>Удалить перевод</ATC_UIManager_Reset>
   <ATC_UIManager_Saved>Перевод интерфейса сохранён и обновлён.</ATC_UIManager_Saved>

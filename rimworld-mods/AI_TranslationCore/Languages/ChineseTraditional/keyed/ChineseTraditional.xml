@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LanguageData>
-  <ATC_ModTitle>AI 智能漢化網絡 (AI Translation Network) V4.6 內測版</ATC_ModTitle>
+  <ATC_ModTitle>AI 智能漢化網絡 (AI Translation Network) 4.6</ATC_ModTitle>
   <ATC_TargetLang>目標語系</ATC_TargetLang>
   <ATC_Lang_Traditional>繁體中文</ATC_Lang_Traditional>
   <ATC_Lang_Simplified>簡體中文</ATC_Lang_Simplified>
@@ -94,7 +94,6 @@
   <ATC_StartFullScan>一鍵翻譯所有模組</ATC_StartFullScan>
   <ATC_EmptyConfigWarning>請至少設定一組有效的 API 參數！</ATC_EmptyConfigWarning>
   <ATC_MaxThreads>併發線程數 (Max Threads)</ATC_MaxThreads>
-  <ATC_MaxThreadsTip>強烈建議: 數字為有效接口數量 x 3</ATC_MaxThreadsTip>
   <ATC_Log_ApiRecovered>[API] 重新連線成功！產線恢復高速運轉。</ATC_Log_ApiRecovered>
   <ATC_Log_ApiRetry>[API] 翻譯繁忙或超時，等待 {0} 秒後重試...</ATC_Log_ApiRetry>
   <ATC_Log_ApiFallback>[API] 區塊翻譯徹底失敗，啟動「降級單挑模式」逐句破解...</ATC_Log_ApiFallback>

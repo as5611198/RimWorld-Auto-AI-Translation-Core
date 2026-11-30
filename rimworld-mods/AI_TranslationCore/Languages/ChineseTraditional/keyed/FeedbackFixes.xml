@@ -36,7 +36,7 @@
   <ATC_UIManager_IgnoreEntryTip>只影響這一筆。忽略會移除這筆已儲存的譯文，再點一次可取消忽略。</ATC_UIManager_IgnoreEntryTip>
   <ATC_UIManager_BlockMod>關閉此 Mod 的介面翻譯</ATC_UIManager_BlockMod>
   <ATC_UIManager_ModBlocked>此 Mod 的介面翻譯已關閉</ATC_UIManager_ModBlocked>
-  <ATC_UIManager_BlockModTip>關閉後，介面攔截會略過此 Mod 的按鈕、選單和滑鼠提示。重新開啟會恢復已儲存的譯文，並補譯已記錄的未翻譯文字。</ATC_UIManager_BlockModTip>
+  <ATC_UIManager_BlockModTip>關閉後略過此 Mod 的按鈕、選單和滑鼠提示。UI 攔截開啟時，重新開啟此選項會恢復顯示已儲存的譯文。同時開啟「自動翻譯新文字」才會補譯已記錄的文字。</ATC_UIManager_BlockModTip>
   <ATC_UIManager_Save>儲存翻譯</ATC_UIManager_Save>
   <ATC_UIManager_Reset>移除翻譯</ATC_UIManager_Reset>
   <ATC_UIManager_Saved>UI 翻譯已儲存並立即刷新。</ATC_UIManager_Saved>

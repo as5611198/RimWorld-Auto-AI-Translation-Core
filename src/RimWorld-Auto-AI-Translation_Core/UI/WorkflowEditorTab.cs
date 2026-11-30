@@ -1,4 +1,5 @@
 using AutoTranslator_Core.Workflow;
+using AutoTranslator_Core.Workflow.AI;
 using AutoTranslator_Core.Workflow.Analysis;
 using RimWorld;
 using System;
@@ -32,11 +33,13 @@ namespace AutoTranslator_Core
         }
 
         private static string _workflowEditorModSearch = string.Empty;
+        private static string _workflowEditorSearchDraft = string.Empty;
         private static string _workflowEditorCandidateSearch = string.Empty;
         private static Vector2 _workflowEditorModScroll = Vector2.zero;
         private static Vector2 _workflowEditorCandidateScroll = Vector2.zero;
         private static WorkflowEditorClassificationFilter _workflowEditorClassificationFilter;
         private static WorkflowEditorTranslationFilter _workflowEditorTranslationFilter;
+        private static bool _workflowEditorAllMods = true;
         private static string _workflowEditorSelectedModIdentity = string.Empty;
         private static string _workflowEditorSelectedModPackageId = string.Empty;
         private static string _workflowEditorSelectedModDisplayName = string.Empty;
@@ -52,16 +55,22 @@ namespace AutoTranslator_Core
         private static bool _workflowEditorPreviouslyBusy;
         private static bool _workflowEditorSuppressNextIdleRefresh;
         private static int _workflowEditorPageIndex;
+        private static int _workflowEditorQueryVersion;
+        private static int _workflowEditorLoadQueryVersion;
+        private static int _workflowEditorScopeModVersion = -1;
+        private static string _workflowEditorTargetLanguage = string.Empty;
         private const int WorkflowEditorPageSize = 100;
+        private const string WorkflowEditorModSearchControl = "ATC.Editor.ModSearch";
+        private const string WorkflowEditorTranslationSearchControl = "ATC.Editor.TranslationSearch";
 
         private void DrawWorkflowEditorTab(Listing_Standard listing, Rect viewRect)
         {
             EndWorkflowSelectionGesture();
             UpdateWorkflowEditorSnapshot();
-            float height = Mathf.Max(540f, viewRect.height - listing.CurHeight - 4f);
+            float height = Mathf.Max(502f, viewRect.height - listing.CurHeight - 4f);
             Rect full = listing.GetRect(height);
             const float gap = 10f;
-            float leftWidth = Mathf.Clamp(full.width * 0.25f, 220f, 300f);
+            float leftWidth = Mathf.Min(Mathf.Clamp(full.width * 0.25f, 220f, 300f), full.width * 0.32f);
             Rect left = new Rect(full.x, full.y, leftWidth, full.height);
             Rect right = new Rect(left.xMax + gap, full.y, full.width - leftWidth - gap, full.height);
             DrawWorkflowEditorModPane(left);
@@ -76,7 +85,14 @@ namespace AutoTranslator_Core
             Widgets.Label(new Rect(rect.x + 7f, rect.y + 6f, rect.width - 14f, 19f),
                 WfText("选择要编辑的 Mod", "Select a mod to edit"));
             Rect search = new Rect(rect.x + 6f, rect.y + 28f, rect.width - 12f, 27f);
-            _workflowEditorModSearch = Widgets.TextField(search, _workflowEditorModSearch ?? string.Empty);
+            GUI.SetNextControlName(WorkflowEditorModSearchControl);
+            _workflowEditorModSearch = Widgets.TextField(search, _workflowEditorModSearch);
+            Rect allMods = new Rect(rect.x + 4f, search.yMax + 6f, rect.width - 8f, 34f);
+            if (DrawWorkflowEditorScopeButton(allMods, WfText("全部", "All"), string.Empty, _workflowEditorAllMods)
+                && !_workflowEditorAllMods)
+                SelectWorkflowEditorScope(string.Empty, string.Empty, string.Empty);
+            TooltipHandler.TipRegion(allMods, WfText("搜索所有已加载 Mod 的条目。",
+                "Search entries across all loaded mods."));
 
             List<WorkflowModMetadataSnapshot> mods = _workflowModMetadataCache
                 .Where(mod => mod != null && !mod.IsProtectedSystemPackage &&
@@ -85,25 +101,21 @@ namespace AutoTranslator_Core
                      (mod.PackageId ?? string.Empty).IndexOf(_workflowEditorModSearch, StringComparison.OrdinalIgnoreCase) >= 0))
                 .OrderBy(mod => mod.DisplayName, StringComparer.CurrentCultureIgnoreCase)
                 .ToList();
-            Rect outRect = new Rect(rect.x + 4f, search.yMax + 5f, rect.width - 8f, rect.yMax - search.yMax - 9f);
+            Rect outRect = new Rect(rect.x + 4f, allMods.yMax + 5f, rect.width - 8f, rect.yMax - allMods.yMax - 9f);
             const float rowHeight = 38f;
-            Rect view = new Rect(0f, 0f, outRect.width - 16f, Mathf.Max(outRect.height, mods.Count * rowHeight));
+            const float rowGap = 3f;
+            float rowStride = rowHeight + rowGap;
+            Rect view = new Rect(0f, 0f, outRect.width - 16f,
+                Mathf.Max(outRect.height, mods.Count * rowStride - rowGap));
             Widgets.BeginScrollView(outRect, ref _workflowEditorModScroll, view);
             for (int i = 0; i < mods.Count; i++)
             {
                 WorkflowModMetadataSnapshot mod = mods[i];
-                Rect row = new Rect(0f, i * rowHeight, view.width, rowHeight);
+                Rect row = new Rect(0f, i * rowStride, view.width, rowHeight);
                 if (row.yMax < _workflowEditorModScroll.y || row.y > _workflowEditorModScroll.y + outRect.height) continue;
                 bool selected = string.Equals(
                     _workflowEditorSelectedModIdentity, mod.ModIdentity, StringComparison.Ordinal);
-                if (selected) Widgets.DrawBoxSolid(row, WorkflowUiStyle.Selection);
-                else if ((i & 1) == 1) Widgets.DrawBoxSolid(row, new Color(1f, 1f, 1f, 0.025f));
-                Widgets.DrawLineHorizontal(row.x, row.yMax - 1f, row.width);
-                Widgets.Label(new Rect(row.x + 5f, row.y + 3f, row.width - 10f, 17f), mod.DisplayName);
-                GUI.color = Color.grey;
-                Widgets.Label(new Rect(row.x + 5f, row.y + 19f, row.width - 10f, 16f), mod.PackageId ?? string.Empty);
-                GUI.color = Color.white;
-                if (Widgets.ButtonInvisible(row) &&
+                if (DrawWorkflowEditorScopeButton(row, mod.DisplayName, mod.PackageId, selected) && !selected &&
                     _workflowModsByIdentity.TryGetValue(mod.ModIdentity, out ModMetaData boundMod))
                     SelectWorkflowEditorMod(boundMod, mod.ModIdentity);
             }
@@ -111,66 +123,94 @@ namespace AutoTranslator_Core
             Text.Font = GameFont.Small;
         }
 
+        private static bool DrawWorkflowEditorScopeButton(Rect rect, string label, string packageId, bool selected)
+        {
+            bool hovered = GUI.enabled && Mouse.IsOver(rect);
+            Widgets.DrawBoxSolid(rect, selected ? new Color(0.24f, 0.33f, 0.17f) : WorkflowUiStyle.RaisedPanel);
+            if (hovered) Widgets.DrawHighlight(rect);
+            WorkflowUiStyle.DrawBorder(rect, selected ? WorkflowUiStyle.GoodText :
+                hovered ? WorkflowUiStyle.LinkText : new Color(0.38f, 0.44f, 0.49f));
+
+            Color previousColor = GUI.color;
+            if (selected)
+            {
+                Widgets.DrawBoxSolid(new Rect(rect.x, rect.y, 4f, rect.height), WorkflowUiStyle.GoodText);
+                GUI.color = WorkflowUiStyle.GoodText;
+                WorkflowUiStyle.SingleLineLabel(new Rect(rect.xMax - 25f, rect.y, 21f, rect.height),
+                    "✓", GameFont.Small, TextAnchor.MiddleCenter);
+                GUI.color = previousColor;
+            }
+
+            float labelWidth = rect.width - (selected ? 37f : 18f);
+            if (string.IsNullOrEmpty(packageId))
+                WorkflowUiStyle.SingleLineLabel(new Rect(rect.x + 9f, rect.y, labelWidth, rect.height), label, GameFont.Small);
+            else
+            {
+                WorkflowUiStyle.SingleLineLabel(new Rect(rect.x + 9f, rect.y + 3f, labelWidth, 17f), label, GameFont.Tiny);
+                GUI.color = WorkflowUiStyle.MutedText;
+                WorkflowUiStyle.SingleLineLabel(new Rect(rect.x + 9f, rect.y + 19f, labelWidth, 16f), packageId, GameFont.Tiny);
+                GUI.color = previousColor;
+            }
+            return GUI.enabled && Widgets.ButtonInvisible(rect);
+        }
+
         private void DrawWorkflowEditorCandidatePane(Rect rect)
         {
             Widgets.DrawBoxSolid(rect, WorkflowUiStyle.Panel);
             WorkflowUiStyle.DrawBorder(rect, new Color(0.28f, 0.31f, 0.33f));
-            if (string.IsNullOrWhiteSpace(_workflowEditorSelectedModIdentity))
-            {
-                Text.Anchor = TextAnchor.MiddleCenter;
-                Widgets.Label(rect.ContractedBy(20f), WfText(
-                    "请先从左侧选择一个 Mod。\n编辑器会读取新数据库中的条目、分类层和译文状态。",
-                    "Select a mod on the left.\nThe editor reads candidates, classification layers, and translation state from the new database."));
-                Text.Anchor = TextAnchor.UpperLeft;
-                return;
-            }
+            bool allMods = _workflowEditorAllMods;
 
             const float headerButtonGap = 5f;
-            const float modeButtonWidth = 126f;
-            const float classificationCleanupButtonWidth = 128f;
-            const float hotReloadButtonWidth = 78f;
-            Rect modeButton = new Rect(rect.xMax - modeButtonWidth - 7f, rect.y + 3f,
-                modeButtonWidth, 24f);
-            Rect classificationCleanupButton = new Rect(
-                modeButton.x - headerButtonGap - classificationCleanupButtonWidth,
-                modeButton.y,
-                classificationCleanupButtonWidth,
-                modeButton.height);
-            Rect hotReloadButton = new Rect(
-                classificationCleanupButton.x - headerButtonGap - hotReloadButtonWidth,
-                modeButton.y,
-                hotReloadButtonWidth,
-                modeButton.height);
+            string modeLabel = _workflowEditorMultiSelectMode
+                ? WfText("返回单选", "Single select")
+                : WfText("多选", "Multi-select");
+            string cleanupLabel = WfText("清除分类数据", "Clear classifications");
+            string reloadLabel = WfText("热重载", "Hot reload");
+            float modeButtonWidth = WorkflowUiStyle.ButtonWidth(modeLabel, GameFont.Tiny);
+            float classificationCleanupButtonWidth = WorkflowUiStyle.ButtonWidth(cleanupLabel, GameFont.Tiny);
+            float hotReloadButtonWidth = WorkflowUiStyle.ButtonWidth(reloadLabel, GameFont.Tiny);
+            float headerActionsWidth = hotReloadButtonWidth + (allMods
+                ? 0f : modeButtonWidth + classificationCleanupButtonWidth + headerButtonGap * 2f);
+            bool separateHeaderActions = rect.width - headerActionsWidth < 160f;
+            float headerActionY = rect.y + (separateHeaderActions ? 28f : 3f);
+            Rect hotReloadButton = new Rect(rect.xMax - headerActionsWidth - 7f,
+                headerActionY, hotReloadButtonWidth, 24f);
             Rect title = new Rect(rect.x + 7f, rect.y + 5f,
-                hotReloadButton.x - rect.x - 14f, 22f);
+                separateHeaderActions ? rect.width - 14f : hotReloadButton.x - rect.x - 14f, 22f);
             Text.Font = GameFont.Tiny;
-            Widgets.Label(title, (_workflowEditorSnapshot?.DisplayName ?? _workflowEditorSelectedModDisplayName) +
-                                 "　" + (_workflowEditorSnapshot?.PackageId ?? _workflowEditorSelectedModPackageId));
-            if (WorkflowUiStyle.Button(
-                    modeButton,
-                    _workflowEditorMultiSelectMode
-                        ? WfText("返回单选", "Single select")
-                        : WfText("切换为多选", "Multi-select"),
-                    _workflowEditorMultiSelectMode
-                        ? WorkflowButtonStyle.ActiveTab
-                        : WorkflowButtonStyle.Quiet,
-                    !AutoTranslatorSettings.IsRunning,
-                    GameFont.Tiny))
-                ToggleWorkflowEditorSelectionMode();
+            string modTitle = allMods
+                ? WfText("全部 Mod", "All mods")
+                : _workflowEditorSelectedModDisplayName + "　" + _workflowEditorSelectedModPackageId;
+            WorkflowUiStyle.SingleLineLabel(title, modTitle, GameFont.Tiny);
+            TooltipHandler.TipRegion(title, modTitle);
             bool headerActionsEnabled = !AutoTranslatorSettings.IsRunning;
-            if (WorkflowUiStyle.Button(
-                    classificationCleanupButton,
-                    WfText("清除分类数据", "Clear classifications"),
-                    WorkflowButtonStyle.Stop,
-                    headerActionsEnabled,
-                    GameFont.Tiny))
-                OpenWorkflowEditorClassificationCleanup();
-            TooltipHandler.TipRegion(classificationCleanupButton, WfText(
-                "选择清除当前 Mod 的 AI 复核结果、手动分类，或同时清除两者。",
-                "Choose whether to clear AI review results, manual classifications, or both for the current mod."));
+            if (!allMods)
+            {
+                Rect classificationCleanupButton = new Rect(hotReloadButton.xMax + headerButtonGap,
+                    headerActionY, classificationCleanupButtonWidth, hotReloadButton.height);
+                Rect modeButton = new Rect(classificationCleanupButton.xMax + headerButtonGap,
+                    headerActionY, modeButtonWidth, hotReloadButton.height);
+                if (WorkflowUiStyle.Button(
+                        modeButton,
+                        modeLabel,
+                        _workflowEditorMultiSelectMode ? WorkflowButtonStyle.ActiveTab : WorkflowButtonStyle.Quiet,
+                        headerActionsEnabled,
+                        GameFont.Tiny))
+                    ToggleWorkflowEditorSelectionMode();
+                if (WorkflowUiStyle.Button(
+                        classificationCleanupButton,
+                        cleanupLabel,
+                        WorkflowButtonStyle.Stop,
+                        headerActionsEnabled,
+                        GameFont.Tiny))
+                    OpenWorkflowEditorClassificationCleanup();
+                TooltipHandler.TipRegion(classificationCleanupButton, WfText(
+                    "选择清除当前 Mod 的 AI 复核结果、手动分类，或同时清除两者。",
+                    "Choose whether to clear AI review results, manual classifications, or both for the current mod."));
+            }
             if (WorkflowUiStyle.Button(
                     hotReloadButton,
-                    WfText("热重载", "Hot reload"),
+                    reloadLabel,
                     WorkflowButtonStyle.Warning,
                     headerActionsEnabled,
                     GameFont.Tiny))
@@ -180,33 +220,44 @@ namespace AutoTranslator_Core
             TooltipHandler.TipRegion(hotReloadButton, WfText(
                 "重新加载已保存的 XML 和 DLL UI 译文。\n不会重新分析，也不会调用 AI。",
                 "Reload saved XML and DLL UI translations.\nDoes not run analysis or call AI."));
-            float filterY = title.yMax + 3f;
-            Rect search = new Rect(rect.x + 7f, filterY, rect.width * 0.46f, 27f);
-            string nextSearch = Widgets.TextField(search, _workflowEditorCandidateSearch ?? string.Empty);
-            if (!string.Equals(nextSearch, _workflowEditorCandidateSearch, StringComparison.Ordinal))
-            {
-                _workflowEditorCandidateSearch = nextSearch;
-                _workflowEditorPageIndex = 0;
-                _workflowEditorSelectedCandidateIds.Clear();
-                RequestWorkflowEditorPage();
-            }
-            Rect classification = new Rect(search.xMax + 7f, filterY, rect.width * 0.25f, 27f);
-            Rect translation = new Rect(classification.xMax + 7f, filterY, rect.xMax - classification.xMax - 14f, 27f);
-            if (WorkflowUiStyle.LabeledDropdown(classification, WfText("分类", "Class"),
-                    GetEditorClassificationFilterLabel(), 50f, font: GameFont.Tiny))
+            float filterY = Mathf.Max(title.yMax, hotReloadButton.yMax) + 3f;
+            bool separateFilters = rect.width < 650f;
+            Rect search = new Rect(rect.x + 7f, filterY,
+                separateFilters ? rect.width - 14f : rect.width * 0.46f, 27f);
+            string searchLabel = WfText("搜索", "Search");
+            float searchButtonWidth = WorkflowUiStyle.ButtonWidth(searchLabel, GameFont.Tiny);
+            Rect searchButton = new Rect(search.xMax - searchButtonWidth, search.y, searchButtonWidth, search.height);
+            Rect searchField = new Rect(search.x, search.y, searchButton.x - search.x - 5f, search.height);
+            GUI.SetNextControlName(WorkflowEditorTranslationSearchControl);
+            _workflowEditorSearchDraft = Widgets.TextField(searchField, _workflowEditorSearchDraft);
+            TooltipHandler.TipRegion(searchField, WfText(
+                "输入关键词后按回车或点搜索。可搜原文、译文、条目键和来源文件路径。",
+                "Press Enter or click Search. Search source text, translations, entry keys, and source file paths."));
+            if (WorkflowUiStyle.Button(searchButton, searchLabel, WorkflowButtonStyle.Accent, font: GameFont.Tiny))
+                SubmitWorkflowEditorSearch();
+            Rect classification = separateFilters
+                ? new Rect(search.x, search.yMax + 4f, (search.width - 7f) / 2f, 27f)
+                : new Rect(search.xMax + 7f, filterY, rect.width * 0.25f, 27f);
+            Rect translation = new Rect(classification.xMax + 7f, classification.y,
+                rect.xMax - classification.xMax - 14f, 27f);
+            string classificationLabel = WfText("分类", "Class");
+            string translationLabel = WfText("译文", "Translation");
+            if (WorkflowUiStyle.LabeledDropdown(classification, classificationLabel,
+                    GetEditorClassificationFilterLabel(), GetWorkflowOptionCaptionWidth(classificationLabel), font: GameFont.Tiny))
                 OpenWorkflowEditorClassificationFilterMenu();
-            if (WorkflowUiStyle.LabeledDropdown(translation, WfText("译文", "Translation"),
-                    GetEditorTranslationFilterLabel(), 75f, font: GameFont.Tiny))
+            if (WorkflowUiStyle.LabeledDropdown(translation, translationLabel,
+                    GetEditorTranslationFilterLabel(), GetWorkflowOptionCaptionWidth(translationLabel), font: GameFont.Tiny))
                 OpenWorkflowEditorTranslationFilterMenu();
             TooltipHandler.TipRegion(classification, GetEditorClassificationFilterLabel());
             TooltipHandler.TipRegion(translation, GetEditorTranslationFilterLabel());
 
-            float detailHeight = _workflowEditorMultiSelectMode ? 0f : 205f;
-            Rect list = new Rect(rect.x + 6f, search.yMax + 5f, rect.width - 12f,
-                rect.height - (search.yMax - rect.y) - detailHeight -
-                (_workflowEditorMultiSelectMode ? 7f : 12f));
-            DrawWorkflowEditorCandidateList(list);
-            if (!_workflowEditorMultiSelectMode)
+            bool multiSelect = !allMods && _workflowEditorMultiSelectMode;
+            float detailHeight = multiSelect ? 0f : 205f;
+            Rect list = new Rect(rect.x + 6f, classification.yMax + 5f, rect.width - 12f,
+                rect.height - (classification.yMax - rect.y) - detailHeight -
+                (multiSelect ? 7f : 12f));
+            DrawWorkflowEditorCandidateList(list, multiSelect);
+            if (!multiSelect)
             {
                 Rect detail = new Rect(rect.x + 6f, list.yMax + 6f, rect.width - 12f, detailHeight);
                 DrawWorkflowEditorDetail(detail);
@@ -214,22 +265,28 @@ namespace AutoTranslator_Core
             Text.Font = GameFont.Small;
         }
 
-        private void DrawWorkflowEditorCandidateList(Rect rect)
+        private void DrawWorkflowEditorCandidateList(Rect rect, bool multiSelect)
         {
             Widgets.DrawBoxSolid(rect, WorkflowUiStyle.Panel);
             WorkflowUiStyle.DrawBorder(rect, new Color(0.28f, 0.31f, 0.33f));
             const float headerHeight = 22f;
-            const float paginationHeight = 34f;
-            const float rowHeight = 34f;
+            float paginationHeight = multiSelect ? 64f : 34f;
+            bool allMods = _workflowEditorAllMods;
+            float rowHeight = allMods ? 42f : 34f;
             Rect header = new Rect(rect.x, rect.y, rect.width, headerHeight);
             Widgets.DrawBoxSolid(header, WorkflowUiStyle.Header);
-            float selectionWidth = _workflowEditorMultiSelectMode ? 30f : 0f;
+            float selectionWidth = multiSelect ? 30f : 0f;
             float availableWidth = rect.width - 18f - selectionWidth;
             const float columnGap = 9f;
-            float columnContentWidth = availableWidth - columnGap * 3f;
+            float columnContentWidth = Mathf.Max(0f, availableWidth - columnGap * 3f);
             float classificationWidth = Mathf.Clamp(columnContentWidth * 0.145f, 112f, 142f);
             float translationWidth = Mathf.Clamp(columnContentWidth * 0.135f, 104f, 134f);
             float sourceFileWidth = Mathf.Clamp(columnContentWidth * 0.27f, 210f, 300f);
+            float scale = Mathf.Min(1f, columnContentWidth * 0.75f /
+                (classificationWidth + translationWidth + sourceFileWidth));
+            classificationWidth *= scale;
+            translationWidth *= scale;
+            sourceFileWidth *= scale;
             float sourceTextWidth = columnContentWidth - classificationWidth -
                                     translationWidth - sourceFileWidth;
             float[] widths =
@@ -240,10 +297,10 @@ namespace AutoTranslator_Core
             {
                 WfText("原文", "Source text"), WfText("有效分类", "Classification"),
                 WfText("翻译状态", "Translation"),
-                WfText("来源文件", "Source file")
+                allMods ? WfText("所属 Mod／来源文件", "Mod / source file") : WfText("来源文件", "Source file")
             };
             float x = header.x + 5f + selectionWidth;
-            if (_workflowEditorMultiSelectMode)
+            if (multiSelect)
                 Widgets.Label(new Rect(header.x + 5f, header.y + 3f, selectionWidth, 17f), "✓");
             for (int i = 0; i < labels.Length; i++)
             {
@@ -267,7 +324,7 @@ namespace AutoTranslator_Core
                 WorkflowCandidateEditorItem item = items[i];
                 Rect row = new Rect(0f, i * rowHeight, view.width, rowHeight);
                 if (row.yMax < _workflowEditorCandidateScroll.y || row.y > _workflowEditorCandidateScroll.y + outRect.height) continue;
-                bool selected = _workflowEditorMultiSelectMode
+                bool selected = multiSelect
                     ? _workflowEditorSelectedCandidateIds.Contains(item.CandidateId)
                     : string.Equals(_workflowEditorSelectedCandidateId, item.CandidateId, StringComparison.Ordinal);
                 if (selected)
@@ -278,10 +335,9 @@ namespace AutoTranslator_Core
                 {
                     item.SourceText ?? string.Empty,
                     GetClassificationLabel(item.EffectiveClassification) + " · " + GetLayerLabel(item.EffectiveLayer),
-                    GetTranslationStateLabel(item),
-                    item.SourceFileRelativePath + (item.SourceLineNumber > 0 ? ":" + item.SourceLineNumber : string.Empty)
+                    GetTranslationStateLabel(item)
                 };
-                if (_workflowEditorMultiSelectMode)
+                if (multiSelect)
                 {
                     bool checkedValue = selected;
                     Widgets.Checkbox(new Vector2(row.x + 4f, row.y + 7f), ref checkedValue, 20f);
@@ -293,18 +349,39 @@ namespace AutoTranslator_Core
                 Text.WordWrap = false;
                 for (int column = 0; column < values.Length; column++)
                 {
-                    Rect cell = new Rect(cellX, row.y + 8f, widths[column], 18f);
+                    Rect cell = new Rect(cellX, row.y + (rowHeight - 18f) * 0.5f, widths[column], 18f);
                     GUI.BeginGroup(cell);
                     Widgets.Label(new Rect(0f, 0f, cell.width, cell.height), values[column]);
                     GUI.EndGroup();
-                    cellX += widths[column] + (column + 1 < values.Length ? columnGap : 0f);
+                    cellX += widths[column] + columnGap;
                 }
                 Text.WordWrap = previousWordWrap;
+                Rect sourceFileCell = new Rect(cellX, row.y + 3f, sourceFileWidth, row.height - 6f);
+                string sourceFile = item.SourceFileRelativePath +
+                    (item.SourceLineNumber > 0 ? ":" + item.SourceLineNumber : string.Empty);
+                if (allMods)
+                {
+                    string modName = _workflowModsByIdentity.TryGetValue(item.ModIdentity, out ModMetaData mod)
+                        ? mod.Name ?? item.PackageId : item.PackageId;
+                    float halfHeight = sourceFileCell.height * 0.5f;
+                    WorkflowUiStyle.SingleLineLabel(new Rect(sourceFileCell.x, sourceFileCell.y,
+                        sourceFileCell.width, halfHeight), modName, GameFont.Tiny);
+                    WorkflowUiStyle.SingleLineLabel(new Rect(sourceFileCell.x, sourceFileCell.y + halfHeight,
+                        sourceFileCell.width, halfHeight), sourceFile, GameFont.Tiny);
+                    if (Mouse.IsOver(sourceFileCell))
+                        TooltipHandler.TipRegion(sourceFileCell, modName + "\n" + item.PackageId + "\n" + sourceFile);
+                }
+                else
+                {
+                    WorkflowUiStyle.SingleLineLabel(sourceFileCell, sourceFile, GameFont.Tiny);
+                    if (Mouse.IsOver(sourceFileCell) && !string.IsNullOrWhiteSpace(sourceFile))
+                        TooltipHandler.TipRegion(sourceFileCell, sourceFile);
+                }
                 Rect rowClickRect = new Rect(row.x + selectionWidth, row.y,
                     row.width - selectionWidth, row.height);
                 if (Widgets.ButtonInvisible(rowClickRect))
                 {
-                    if (_workflowEditorMultiSelectMode)
+                    if (multiSelect)
                         SetWorkflowEditorCandidateSelected(item.CandidateId, !selected);
                     else
                         SelectWorkflowEditorCandidate(item);
@@ -314,21 +391,13 @@ namespace AutoTranslator_Core
                     widths[0], row.height - 6f);
                 if (Mouse.IsOver(originalCell) && !string.IsNullOrWhiteSpace(item.SourceText))
                     TooltipHandler.TipRegion(originalCell, item.SourceText);
-                float sourceFileX = row.x + 5f + selectionWidth + widths[0] + columnGap +
-                                    widths[1] + columnGap + widths[2] + columnGap;
-                Rect sourceFileCell = new Rect(
-                    sourceFileX, row.y + 3f, widths[3], row.height - 6f);
-                if (Mouse.IsOver(sourceFileCell) && !string.IsNullOrWhiteSpace(item.SourceFileRelativePath))
-                    TooltipHandler.TipRegion(sourceFileCell,
-                        item.SourceFileRelativePath +
-                        (item.SourceLineNumber > 0 ? ":" + item.SourceLineNumber : string.Empty));
             }
             if (items.Count == 0)
             {
                 string message = !string.IsNullOrWhiteSpace(_workflowEditorLoadError)
                     ? WfText("读取失败：", "Load failed: ") + _workflowEditorLoadError
-                    : _workflowEditorLoadTask != null
-                        ? WfText("正在读取候选条目……", "Loading candidates...")
+                    : _workflowEditorLoadTask != null || _workflowEditorRefreshRequested
+                        ? WfText("正在读取条目……", "Loading entries...")
                         : WfText("当前筛选范围没有条目。", "No candidates match the current filters.");
                 Widgets.Label(new Rect(8f, 9f, view.width - 16f, 25f), message);
             }
@@ -337,10 +406,10 @@ namespace AutoTranslator_Core
                 rect.x + 2f,
                 rect.yMax - paginationHeight - 1f,
                 rect.width - 4f,
-                paginationHeight));
+                paginationHeight), multiSelect);
         }
 
-        private static void DrawWorkflowEditorPagination(Rect rect)
+        private static void DrawWorkflowEditorPagination(Rect rect, bool multiSelect)
         {
             int totalItems = _workflowEditorSnapshot?.TotalCount ?? 0;
             int pageCount = totalItems == 0
@@ -354,26 +423,28 @@ namespace AutoTranslator_Core
             WorkflowUiStyle.DrawBorder(rect, new Color(0.28f, 0.31f, 0.33f));
 
             const float gap = 4f;
-            const float counterWidth = 150f;
-            const float edgeWidth = 30f;
-            const float navWidth = 72f;
+            string counter = _workflowEditorSnapshot == null
+                ? "—"
+                : WfText("共 ", "Total ") + totalItems + WfText(" 条 · ", " · ") +
+                    (pageCount == 0 ? "0 / 0" : (currentPage + 1) + " / " + pageCount);
+            float counterWidth = WorkflowUiStyle.ButtonWidth(counter, GameFont.Tiny);
+            const float edgeWidth = 28f;
+            bool compact = rect.width < 500f;
+            float navWidth = compact ? 28f : 72f;
             const float pageWidth = 34f;
-            int visiblePageCount = Math.Min(5, pageCount);
-            const float batchButtonWidth = 156f;
-            float paginationRight = _workflowEditorMultiSelectMode
-                ? rect.xMax - batchButtonWidth - gap * 2f
-                : rect.xMax;
+            float fixedWidth = counterWidth + edgeWidth * 2f + navWidth * 2f + gap * 5f;
+            int visiblePageCount = Math.Min(pageCount,
+                Mathf.Clamp(Mathf.FloorToInt((rect.width - fixedWidth - 8f) / (pageWidth + gap)), 0, 5));
             float contentWidth = counterWidth + edgeWidth * 2f + navWidth * 2f +
                                  pageWidth * visiblePageCount + gap * (5 + visiblePageCount);
-            float x = rect.x + Mathf.Max(4f, (paginationRight - rect.x - contentWidth) * 0.5f);
+            float x = rect.x + Mathf.Max(4f, (rect.width - contentWidth) * 0.5f);
             float y = rect.y + 4f;
             const float height = 26f;
 
             Text.Anchor = TextAnchor.MiddleCenter;
             GUI.color = WorkflowUiStyle.MutedText;
-            Widgets.Label(new Rect(x, y, counterWidth, height),
-                WfText("共 ", "Total ") + totalItems + WfText(" 条 · ", " · ") +
-                (pageCount == 0 ? "0 / 0" : (currentPage + 1) + " / " + pageCount));
+            WorkflowUiStyle.SingleLineLabel(new Rect(x, y, counterWidth, height), counter,
+                GameFont.Tiny, TextAnchor.MiddleCenter);
             GUI.color = Color.white;
             Text.Anchor = TextAnchor.UpperLeft;
             x += counterWidth + gap;
@@ -383,10 +454,13 @@ namespace AutoTranslator_Core
             if (WorkflowUiStyle.Button(new Rect(x, y, edgeWidth, height), "«",
                     WorkflowButtonStyle.Quiet, hasPrevious, GameFont.Tiny))
                 SetWorkflowEditorPage(0, pageCount);
+            TooltipHandler.TipRegion(new Rect(x, y, edgeWidth, height), WfText("第一页", "First page"));
             x += edgeWidth + gap;
-            if (WorkflowUiStyle.Button(new Rect(x, y, navWidth, height), WfText("‹ 上一页", "‹ Previous"),
+            Rect previousRect = new Rect(x, y, navWidth, height);
+            if (WorkflowUiStyle.Button(previousRect, compact ? "‹" : WfText("‹ 上一页", "‹ Previous"),
                     WorkflowButtonStyle.Quiet, hasPrevious, GameFont.Tiny))
                 SetWorkflowEditorPage(currentPage - 1, pageCount);
+            TooltipHandler.TipRegion(previousRect, WfText("上一页", "Previous page"));
             x += navWidth + gap;
 
             int firstVisiblePage = pageCount <= visiblePageCount
@@ -405,28 +479,33 @@ namespace AutoTranslator_Core
                 x += pageWidth + gap;
             }
 
-            if (WorkflowUiStyle.Button(new Rect(x, y, navWidth, height), WfText("下一页 ›", "Next ›"),
+            Rect nextRect = new Rect(x, y, navWidth, height);
+            if (WorkflowUiStyle.Button(nextRect, compact ? "›" : WfText("下一页 ›", "Next ›"),
                     WorkflowButtonStyle.Quiet, hasNext, GameFont.Tiny))
                 SetWorkflowEditorPage(currentPage + 1, pageCount);
+            TooltipHandler.TipRegion(nextRect, WfText("下一页", "Next page"));
             x += navWidth + gap;
             if (WorkflowUiStyle.Button(new Rect(x, y, edgeWidth, height), "»",
                     WorkflowButtonStyle.Quiet, hasNext, GameFont.Tiny))
                 SetWorkflowEditorPage(pageCount - 1, pageCount);
+            TooltipHandler.TipRegion(new Rect(x, y, edgeWidth, height), WfText("最后一页", "Last page"));
 
-            if (_workflowEditorMultiSelectMode)
+            if (multiSelect)
             {
                 int selectedCount = _workflowEditorSelectedCandidateIds.Count;
-                Rect batchRect = new Rect(rect.xMax - batchButtonWidth - gap, y,
+                string batchLabel = WfText("AI 批量翻译", "AI batch translate") + " (" + selectedCount + ")";
+                float batchButtonWidth = WorkflowUiStyle.ButtonWidth(batchLabel, GameFont.Tiny);
+                Rect batchRect = new Rect(rect.xMax - batchButtonWidth - gap, y + height + gap,
                     batchButtonWidth, height);
                 bool modelReady = AutoTranslatorAPI.HasUsableWorkflowConfiguration(TranslationTaskTier.Bulk);
                 if (WorkflowUiStyle.Button(
                         batchRect,
-                        WfText("AI 批量翻译", "AI batch translate") + " (" + selectedCount + ")",
+                        batchLabel,
                         WorkflowButtonStyle.Primary,
                         selectedCount > 0 && !AutoTranslatorSettings.IsRunning && modelReady,
                         GameFont.Tiny))
                     StartWorkflowEditorAiTranslation(
-                        _workflowEditorSelectedCandidateIds.ToList(), true);
+                        _workflowEditorSelectedModIdentity, _workflowEditorSelectedCandidateIds.ToList(), true);
                 if (!modelReady)
                     TooltipHandler.TipRegion(batchRect, WfText("未配置大模型", "No language model configured"));
             }
@@ -461,32 +540,36 @@ namespace AutoTranslator_Core
             ClassificationLayer localLayer = item.SourceDomain == CandidateSourceDomain.Dll
                 ? ClassificationLayer.Dll
                 : ClassificationLayer.Xml;
-            Widgets.Label(new Rect(rect.x + 7f, rect.y + 5f, 58f, 27f),
-                WfText("分类层：", "Layers: "));
-            float layerX = rect.x + 65f;
+            string localLabel = (item.SourceDomain == CandidateSourceDomain.Dll ? "DLL" : "XML") +
+                " · " + GetClassificationLabel(localClassification);
+            string aiLabel = "AI · " + GetClassificationLabel(item.AiClassification);
+            string manualCaption = WfText("手动", "Manual");
+            string manualLabel = item.ManualClassification == CandidateClassification.NotAnalyzed
+                ? WfText("未设置", "Not set")
+                : GetClassificationLabel(item.ManualClassification);
+            string clearLabel = WfText("清除 AI 复核", "Clear AI review");
             const float layerGap = 5f;
-            const float clearItemAiWidth = 88f;
-            float layerWidth = Mathf.Max(108f,
-                (rect.xMax - layerX - clearItemAiWidth - layerGap * 3f - 7f) / 3f);
-            Rect localLayerRect = new Rect(layerX, rect.y + 4f, layerWidth, 27f);
-            Rect aiLayerRect = new Rect(localLayerRect.xMax + layerGap, localLayerRect.y, layerWidth, 27f);
-            Rect manualLayerRect = new Rect(aiLayerRect.xMax + layerGap, localLayerRect.y, layerWidth, 27f);
+            float innerWidth = rect.width - 14f;
+            float localWidth = WorkflowUiStyle.ButtonWidth(localLabel, GameFont.Tiny);
+            float aiWidth = WorkflowUiStyle.ButtonWidth(aiLabel, GameFont.Tiny);
+            float manualCaptionWidth = WorkflowUiStyle.ButtonWidth(manualCaption, GameFont.Tiny) - 12f;
+            float manualWidth = manualCaptionWidth + WorkflowUiStyle.ButtonWidth(manualLabel + "  ▾", GameFont.Tiny);
+            float clearWidth = WorkflowUiStyle.ButtonWidth(clearLabel, GameFont.Tiny);
+            bool separateLayerActions = localWidth + aiWidth + manualWidth + clearWidth + layerGap * 3f > innerWidth;
+            Rect localLayerRect = new Rect(rect.x + 7f, rect.y + 4f, localWidth, 27f);
+            Rect aiLayerRect = new Rect(localLayerRect.xMax + layerGap, localLayerRect.y, aiWidth, 27f);
+            Rect manualLayerRect = new Rect(separateLayerActions ? localLayerRect.x : aiLayerRect.xMax + layerGap,
+                separateLayerActions ? localLayerRect.yMax + 3f : localLayerRect.y, manualWidth, 27f);
             Rect clearItemAiRect = new Rect(
                 manualLayerRect.xMax + layerGap,
-                localLayerRect.y,
-                clearItemAiWidth,
+                manualLayerRect.y,
+                clearWidth,
                 27f);
-            DrawWorkflowEditorLayer(localLayerRect,
-                GetWorkflowEditorLocalLayerLabel(item.SourceDomain) + " · " +
-                GetClassificationLabel(localClassification), item.EffectiveLayer == localLayer);
-            DrawWorkflowEditorLayer(aiLayerRect,
-                "AI · " + GetClassificationLabel(item.AiClassification),
+            DrawWorkflowEditorLayer(localLayerRect, localLabel, item.EffectiveLayer == localLayer);
+            DrawWorkflowEditorLayer(aiLayerRect, aiLabel,
                 item.EffectiveLayer == ClassificationLayer.AiReview);
-            string manualLabel = item.ManualClassification == CandidateClassification.NotAnalyzed
-                                     ? WfText("未设置", "Not set")
-                                     : GetClassificationLabel(item.ManualClassification);
-            if (WorkflowUiStyle.LabeledDropdown(manualLayerRect, WfText("手动", "Manual"),
-                    manualLabel, 45f, !AutoTranslatorSettings.IsRunning, font: GameFont.Tiny))
+            if (WorkflowUiStyle.LabeledDropdown(manualLayerRect, manualCaption,
+                    manualLabel, manualCaptionWidth, !AutoTranslatorSettings.IsRunning, font: GameFont.Tiny))
                 OpenWorkflowEditorManualClassificationMenu(item);
             if (item.EffectiveLayer == ClassificationLayer.Manual)
                 Widgets.DrawBoxSolid(new Rect(manualLayerRect.x, manualLayerRect.yMax - 3f,
@@ -494,7 +577,7 @@ namespace AutoTranslator_Core
             TooltipHandler.TipRegion(manualLayerRect, WfText("手动分类：", "Manual classification: ") + manualLabel);
             if (WorkflowUiStyle.Button(
                     clearItemAiRect,
-                    WfText("清除本条", "Clear item"),
+                    clearLabel,
                     WorkflowButtonStyle.Stop,
                     !AutoTranslatorSettings.IsRunning &&
                     item.AiClassification != CandidateClassification.NotAnalyzed,
@@ -509,7 +592,7 @@ namespace AutoTranslator_Core
                 "只清除当前条目的 AI 复核结果；下次 AI 复核可以重新提交本条。",
                 "Clear only this entry's AI review result so it can be submitted again."));
             float half = (rect.width - 21f) * 0.5f;
-            Rect sourceLabel = new Rect(rect.x + 7f, rect.y + 39f, half, 18f);
+            Rect sourceLabel = new Rect(rect.x + 7f, manualLayerRect.yMax + 8f, half, 18f);
             Rect translationLabel = new Rect(sourceLabel.xMax + 7f, sourceLabel.y, half, 18f);
             Widgets.Label(sourceLabel, WfText("原文（只读）", "Source (read-only)"));
             string translationLabelText = item.TranslationState == CandidateTranslationState.Failed &&
@@ -586,7 +669,7 @@ namespace AutoTranslator_Core
                             WfText("删除译文", "Delete translation"));
                         break;
                     case 2:
-                        StartWorkflowEditorAiTranslation(new[] { item.CandidateId }, false);
+                        StartWorkflowEditorAiTranslation(item.ModIdentity, new[] { item.CandidateId }, false);
                         break;
                 }
             }
@@ -615,28 +698,23 @@ namespace AutoTranslator_Core
                         "This classification layer is currently reference-only."));
         }
 
-        private static string GetWorkflowEditorLocalLayerLabel(CandidateSourceDomain sourceDomain)
-        {
-            return sourceDomain == CandidateSourceDomain.Dll
-                ? WfText("本地分析（DLL）", "Local analysis (DLL)")
-                : WfText("本地分析（XML）", "Local analysis (XML)");
-        }
-
         private static void SelectWorkflowEditorMod(ModMetaData mod, string modIdentity = null)
         {
             if (mod == null) return;
-            _workflowEditorSelectedModIdentity = !string.IsNullOrWhiteSpace(modIdentity)
+            string identity = !string.IsNullOrWhiteSpace(modIdentity)
                 ? modIdentity
                 : ModAnalysisTargetFactory.CreateModIdentity(mod);
-            _workflowEditorSelectedModPackageId = mod.PackageId ?? string.Empty;
-            _workflowEditorSelectedModDisplayName = mod.Name ?? mod.PackageId ?? string.Empty;
-            _workflowEditorSnapshot = null;
-            _workflowEditorSelectedCandidateId = string.Empty;
-            _workflowEditorSelectedCandidateIds.Clear();
-            _workflowEditorTranslationBuffer = string.Empty;
-            _workflowEditorCandidateScroll = Vector2.zero;
-            _workflowEditorPageIndex = 0;
-            _workflowEditorRefreshRequested = true;
+            SelectWorkflowEditorScope(identity, mod.PackageId ?? string.Empty,
+                mod.Name ?? mod.PackageId ?? string.Empty);
+        }
+
+        private static void SelectWorkflowEditorScope(string modIdentity, string packageId, string displayName)
+        {
+            _workflowEditorAllMods = string.IsNullOrEmpty(modIdentity);
+            _workflowEditorSelectedModIdentity = modIdentity;
+            _workflowEditorSelectedModPackageId = packageId;
+            _workflowEditorSelectedModDisplayName = displayName;
+            ResetWorkflowEditorQuery();
         }
 
         private static void SelectWorkflowEditorCandidate(WorkflowCandidateEditorItem item)
@@ -704,6 +782,7 @@ namespace AutoTranslator_Core
         }
 
         private static void StartWorkflowEditorAiTranslation(
+            string modIdentity,
             ICollection<string> candidateIds,
             bool clearSelectionAfterStart)
         {
@@ -711,8 +790,7 @@ namespace AutoTranslator_Core
                 .Where(value => !string.IsNullOrWhiteSpace(value))
                 .Distinct(StringComparer.Ordinal).ToList();
             if (selected.Count == 0) return;
-            if (!_workflowModsByIdentity.TryGetValue(
-                    _workflowEditorSelectedModIdentity, out ModMetaData mod) || mod == null)
+            if (!_workflowModsByIdentity.TryGetValue(modIdentity, out ModMetaData mod) || mod == null)
             {
                 AutoTranslatorSettings.AddErrorLog(
                     WfText("无法找到当前 Mod，不能开始 AI 翻译。",
@@ -765,9 +843,50 @@ namespace AutoTranslator_Core
                 .Take(WorkflowEditorPageSize).ToList();
         }
 
+        internal static bool IsWorkflowEditorSearchEnter(out bool translationSearchFocused)
+        {
+            translationSearchFocused = false;
+            Event input = Event.current;
+            if (input == null || input.type != EventType.KeyDown ||
+                (input.keyCode != KeyCode.Return && input.keyCode != KeyCode.KeypadEnter) ||
+                AutoTranslatorSettings.ActiveTab != AutoTranslatorSettings.EditorTabIndex) return false;
+            string focusedControl = GUI.GetNameOfFocusedControl();
+            translationSearchFocused = focusedControl == WorkflowEditorTranslationSearchControl;
+            return translationSearchFocused || focusedControl == WorkflowEditorModSearchControl;
+        }
+
+        internal static void HandleWorkflowEditorSearchEnter(bool translationSearchFocused)
+        {
+            // The first Enter can belong to the input method while it is composing text.
+            if (!string.IsNullOrEmpty(Input.compositionString)) return;
+            if (translationSearchFocused) SubmitWorkflowEditorSearch();
+            Event.current.Use();
+        }
+
+        private static void SubmitWorkflowEditorSearch()
+        {
+            string search = _workflowEditorSearchDraft.Trim();
+            bool pending = _workflowEditorRefreshRequested ||
+                (_workflowEditorLoadTask != null && _workflowEditorLoadQueryVersion == _workflowEditorQueryVersion);
+            if (pending && _workflowEditorPageIndex == 0 &&
+                string.Equals(search, _workflowEditorCandidateSearch, StringComparison.Ordinal)) return;
+
+            _workflowEditorCandidateSearch = search;
+            ResetWorkflowEditorQuery();
+        }
+
         private static void UpdateWorkflowEditorSnapshot()
         {
             RefreshWorkflowModMetadataCacheIfNeeded();
+            string targetLanguage = WorkflowRuntimeSettings.GetTargetLanguageFolder();
+            if (!string.Equals(targetLanguage, _workflowEditorTargetLanguage, StringComparison.Ordinal) ||
+                (_workflowEditorAllMods && _workflowEditorScopeModVersion != _workflowModMetadataVersion))
+            {
+                _workflowEditorTargetLanguage = targetLanguage;
+                _workflowEditorScopeModVersion = _workflowModMetadataVersion;
+                ResetWorkflowEditorQuery();
+            }
+
             bool busy = AutoTranslatorSettings.IsRunning;
             if (_workflowEditorPreviouslyBusy && !busy)
             {
@@ -779,42 +898,59 @@ namespace AutoTranslator_Core
             _workflowEditorPreviouslyBusy = busy;
             if (_workflowEditorLoadTask != null && _workflowEditorLoadTask.IsCompleted)
             {
-                bool accepted = false;
+                bool isCurrentQuery = _workflowEditorLoadQueryVersion == _workflowEditorQueryVersion;
                 try
                 {
                     WorkflowEditorSnapshot loaded = _workflowEditorLoadTask.GetAwaiter().GetResult();
-                    if (string.Equals(loaded.QueryKey, GetWorkflowEditorQueryKey(), StringComparison.Ordinal))
+                    if (isCurrentQuery)
                     {
-                        _workflowEditorSnapshot = loaded;
-                        accepted = true;
+                        int lastPage = Math.Max(0, loaded.TotalCount - 1) / WorkflowEditorPageSize;
+                        if (_workflowEditorPageIndex > lastPage)
+                            SetWorkflowEditorPage(lastPage, lastPage + 1);
+                        else
+                        {
+                            _workflowEditorSnapshot = loaded;
+                            WorkflowCandidateEditorItem selected = GetSelectedWorkflowEditorCandidate();
+                            _workflowEditorTranslationBuffer = selected?.TranslationText ?? string.Empty;
+                        }
                     }
-                    _workflowEditorLoadError = string.Empty;
-                    WorkflowCandidateEditorItem selected = GetSelectedWorkflowEditorCandidate();
-                    if (selected != null) _workflowEditorTranslationBuffer = selected.TranslationText ?? string.Empty;
                 }
-                catch (Exception ex) { _workflowEditorLoadError = ex.GetBaseException().Message; }
+                catch (Exception ex)
+                {
+                    if (isCurrentQuery) _workflowEditorLoadError = ex.GetBaseException().Message;
+                }
                 _workflowEditorLoadTask = null;
-                if (accepted) _workflowEditorRefreshRequested = false;
             }
-            if (string.IsNullOrWhiteSpace(_workflowEditorSelectedModIdentity) ||
-                _workflowEditorLoadTask != null) return;
-            if (!_workflowEditorRefreshRequested && _workflowEditorSnapshot != null) return;
-            string selectedModIdentity = _workflowEditorSelectedModIdentity;
-            string selectedPackageId = _workflowEditorSelectedModPackageId;
-            string selectedDisplayName = _workflowEditorSelectedModDisplayName;
+            if (_workflowEditorLoadTask != null || !_workflowEditorRefreshRequested) return;
+
+            _workflowEditorRefreshRequested = false;
+            _workflowEditorLoadError = string.Empty;
             WorkflowBackend backend;
             try { backend = WorkflowBackendRuntime.GetOrCreate(); }
             catch (Exception ex)
             {
                 _workflowEditorLoadError = ex.GetBaseException().Message;
-                _workflowEditorRefreshRequested = false;
                 return;
             }
+
+            string selectedModIdentity = _workflowEditorSelectedModIdentity;
+            string selectedPackageId = _workflowEditorSelectedModPackageId;
+            string selectedDisplayName = _workflowEditorSelectedModDisplayName;
+            string[] allModIdentities = _workflowEditorAllMods
+                ? _workflowModMetadataCache.Where(mod => !mod.IsProtectedSystemPackage)
+                    .Select(mod => mod.ModIdentity).ToArray()
+                : null;
+            string search = _workflowEditorCandidateSearch;
+            CandidateClassification? classification = GetWorkflowEditorClassificationQuery();
+            bool requireManualClassification =
+                _workflowEditorClassificationFilter == WorkflowEditorClassificationFilter.ManualClassified;
+            int translationFilter = (int)_workflowEditorTranslationFilter;
+            int pageIndex = _workflowEditorPageIndex;
+            _workflowEditorLoadQueryVersion = _workflowEditorQueryVersion;
             _workflowEditorLoadTask = Task.Run(() => backend.GetEditorSnapshot(
                 selectedModIdentity, selectedPackageId, selectedDisplayName,
-                _workflowEditorCandidateSearch, GetWorkflowEditorClassificationQuery(),
-                (int)_workflowEditorTranslationFilter, _workflowEditorPageIndex, WorkflowEditorPageSize,
-                _workflowEditorClassificationFilter == WorkflowEditorClassificationFilter.ManualClassified));
+                search, classification, translationFilter, pageIndex, WorkflowEditorPageSize,
+                requireManualClassification, allModIdentities, targetLanguage));
         }
 
         private static CandidateClassification? GetWorkflowEditorClassificationQuery()
@@ -828,18 +964,18 @@ namespace AutoTranslator_Core
             }
         }
 
-        private static string GetWorkflowEditorQueryKey()
+        private static void ResetWorkflowEditorQuery()
         {
-            return string.Join("\n", _workflowEditorSelectedModIdentity, _workflowEditorCandidateSearch ?? string.Empty,
-                GetWorkflowEditorClassificationQuery()?.ToString() ?? string.Empty,
-                ((int)_workflowEditorTranslationFilter).ToString(), _workflowEditorPageIndex.ToString(),
-                _workflowEditorClassificationFilter == WorkflowEditorClassificationFilter.ManualClassified
-                    ? "manual"
-                    : string.Empty);
+            _workflowEditorPageIndex = 0;
+            _workflowEditorSelectedCandidateIds.Clear();
+            RequestWorkflowEditorPage();
         }
 
         private static void RequestWorkflowEditorPage()
         {
+            _workflowEditorQueryVersion++;
+            _workflowEditorSnapshot = null;
+            _workflowEditorLoadError = string.Empty;
             _workflowEditorCandidateScroll = Vector2.zero;
             _workflowEditorSelectedCandidateId = string.Empty;
             _workflowEditorTranslationBuffer = string.Empty;
@@ -865,7 +1001,8 @@ namespace AutoTranslator_Core
                 await workflowTask;
                 ATC_Dispatcher.RunOnMainThread(() =>
                 {
-                    AutoTranslatorSettings.AddLog("✅ " + displayName);
+                    if (!(workflowTask is Task<AiStepEstimate> aiTask) || aiTask.Result.FailedCount == 0)
+                        AutoTranslatorSettings.AddLog("✅ " + displayName);
                     applySnapshotChange?.Invoke();
                     if (!preserveFilterSnapshot) _workflowEditorRefreshRequested = true;
                     else if (!_workflowEditorPreviouslyBusy) _workflowEditorSuppressNextIdleRefresh = false;
@@ -928,9 +1065,9 @@ namespace AutoTranslator_Core
                 item.EffectiveLayer = ClassificationLayer.Manual;
                 return;
             }
-            if (item.OfficialKeyedLocalization)
+            if (item.OfficialKeyedLocalization || item.SourceAlreadyTargetLanguage)
             {
-                item.EffectiveClassification = CandidateClassification.NeedsTranslation;
+                item.EffectiveClassification = item.XmlClassification;
                 item.EffectiveLayer = ClassificationLayer.Xml;
                 return;
             }
@@ -1027,10 +1164,9 @@ namespace AutoTranslator_Core
             string prefix = _workflowEditorClassificationFilter == filter ? "✓ " : "   ";
             options.Add(new FloatMenuOption(prefix + label, () =>
             {
+                if (_workflowEditorClassificationFilter == filter) return;
                 _workflowEditorClassificationFilter = filter;
-                _workflowEditorPageIndex = 0;
-                _workflowEditorSelectedCandidateIds.Clear();
-                RequestWorkflowEditorPage();
+                ResetWorkflowEditorQuery();
             }));
         }
 
@@ -1067,10 +1203,9 @@ namespace AutoTranslator_Core
             string prefix = _workflowEditorTranslationFilter == filter ? "✓ " : "   ";
             options.Add(new FloatMenuOption(prefix + label, () =>
             {
+                if (_workflowEditorTranslationFilter == filter) return;
                 _workflowEditorTranslationFilter = filter;
-                _workflowEditorPageIndex = 0;
-                _workflowEditorSelectedCandidateIds.Clear();
-                RequestWorkflowEditorPage();
+                ResetWorkflowEditorQuery();
             }));
         }
 

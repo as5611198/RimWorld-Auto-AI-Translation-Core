@@ -22,6 +22,22 @@ namespace AutoTranslator_Core
         private const float CompatibilityRowHeight = 32f;
         private const float CompatibilityRowGap = 6f;
         private const float CompatibilityButtonGap = 8f;
+        private readonly HashSet<ApiKeyConfig> _visibleApiKeys = new HashSet<ApiKeyConfig>();
+        private static readonly Vector2[] OpenEyeOutline =
+        {
+            new Vector2(-9f, 0f), new Vector2(-5f, -4f), new Vector2(0f, -5.5f),
+            new Vector2(5f, -4f), new Vector2(9f, 0f), new Vector2(5f, 4f),
+            new Vector2(0f, 5.5f), new Vector2(-5f, 4f), new Vector2(-9f, 0f)
+        };
+        private static readonly Vector2[] ClosedEyeOutline =
+        {
+            new Vector2(-9f, -2f), new Vector2(-5f, 1f), new Vector2(0f, 2.5f),
+            new Vector2(5f, 1f), new Vector2(9f, -2f)
+        };
+#if RIMWORLD_1_7
+        private static GUIStyle _apiKeyInputStyleSource;
+        private static GUIStyle _maskedApiKeyInputStyle;
+#endif
 
 
         // 這個方法負責繪製 設定分頁 介面。
@@ -35,7 +51,9 @@ namespace AutoTranslator_Core
 
             if (DrawSettingsSectionHeader(l, WfText("大模型配置", "Language model settings"),
                     ref Settings.SettingsAiExpanded))
-                DrawAiProviderSettings(l);
+                DrawAiProviderSettings(l, viewRect.width);
+            else
+                HideApiKeys();
 
 
             l.Gap(12f);
@@ -55,13 +73,16 @@ namespace AutoTranslator_Core
             GUI.color = Color.white;
         }
 
-        private void DrawAiProviderSettings(Listing_Standard l)
+        private void DrawAiProviderSettings(Listing_Standard l, float availableWidth)
         {
             float sectionStartY = l.CurHeight;
             DrawTranslationUsageBudgetSettings(l, false);
             l.Gap(10f);
-            if (WorkflowUiStyle.Button(l.GetRect(34f),
-                    WfText("额外翻译要求", "Translation preferences"),
+            Rect preferencesRow = l.GetRect(34f);
+            string preferencesLabel = WfText("额外翻译要求", "Translation preferences");
+            if (WorkflowUiStyle.Button(new Rect(preferencesRow.x + 14f, preferencesRow.y,
+                    Mathf.Min(preferencesRow.width - 14f, WorkflowUiStyle.ButtonWidth(preferencesLabel)), 32f),
+                    preferencesLabel,
                     WorkflowButtonStyle.Quiet, !AutoTranslatorSettings.IsRunning))
                 Find.WindowStack.Add(new Window_TranslationPreferences(
                     Settings.ExtraTranslationInstructions, value =>
@@ -75,14 +96,13 @@ namespace AutoTranslator_Core
 
             for (int i = 0; i < Settings.ApiConfigs.Count; i++)
             {
-                if (!DrawApiConfigCard(l, Settings.ApiConfigs[i], i)) break;
+                if (!DrawApiConfigCard(l, Settings.ApiConfigs[i], i, availableWidth)) break;
                 l.Gap(12f);
             }
 
             Rect addApiRow = l.GetRect(34f);
             string addApiLabel = "ATC_AddApiBtn".Translate();
-            float addApiWidth = Mathf.Min(addApiRow.width,
-                Mathf.Max(220f, Text.CalcSize(addApiLabel).x + 28f));
+            float addApiWidth = Mathf.Min(addApiRow.width - 14f, WorkflowUiStyle.ButtonWidth(addApiLabel));
             if (WorkflowUiStyle.Button(
                     new Rect(addApiRow.x + 14f, addApiRow.y, addApiWidth, 32f),
                     addApiLabel,
@@ -112,11 +132,16 @@ namespace AutoTranslator_Core
             Text.Anchor = previousAnchor;
         }
 
-        private bool DrawApiConfigCard(Listing_Standard l, ApiKeyConfig config, int index)
+        private bool DrawApiConfigCard(Listing_Standard l, ApiKeyConfig config, int index, float availableWidth)
         {
             bool canEdit = !AutoTranslatorSettings.IsRunning;
             bool player2 = Player2LocalApi.IsEnabled(config);
-            Rect card = l.GetRect(player2 ? 296f : 260f);
+            const float fieldHeight = 36f;
+            bool stacked = availableWidth < 880f;
+            bool separateNote = availableWidth - 24f < 420f;
+            float fieldsHeight = fieldHeight * (player2 ? 3 : 5);
+            float rightOffset = stacked ? fieldsHeight + 8f : 0f;
+            Rect card = l.GetRect(80f + fieldsHeight + rightOffset + (separateNote ? fieldHeight : 0f));
             Widgets.DrawBoxSolid(card, WorkflowUiStyle.Panel);
             WorkflowUiStyle.DrawBorder(card, new Color(0.31f, 0.35f, 0.38f));
             Rect content = card.ContractedBy(12f);
@@ -125,15 +150,19 @@ namespace AutoTranslator_Core
             const float deleteWidth = 36f;
             const float enabledWidth = 112f;
             const float headerGap = 10f;
+            if (separateNote) header.height += fieldHeight;
             Rect deleteRect = new Rect(header.xMax - deleteWidth, header.y + 3f, deleteWidth, 27f);
             Rect enabledRect = new Rect(deleteRect.x - headerGap - enabledWidth, header.y, enabledWidth, 32f);
-            Rect apiTitleRect = new Rect(header.x, header.y, 74f, header.height);
+            Rect apiTitleRect = new Rect(header.x, header.y, 74f, 32f);
             DrawSettingsThirdLevelTitle(apiTitleRect, WfText("API ", "API ") + (index + 1));
 
             const float noteLabelWidth = 50f;
-            float noteWidth = Mathf.Min(340f, Mathf.Max(120f, enabledRect.x - apiTitleRect.xMax - noteLabelWidth - 28f));
-            Rect noteLabelRect = new Rect(apiTitleRect.xMax + 12f, header.y, noteLabelWidth, header.height);
-            Rect noteRect = new Rect(noteLabelRect.xMax, header.y + 2f, noteWidth, header.height - 4f);
+            float noteX = separateNote ? content.x : apiTitleRect.xMax + 12f;
+            float noteY = separateNote ? apiTitleRect.yMax + 4f : header.y;
+            float noteRight = separateNote ? content.xMax : enabledRect.x - 8f;
+            float noteWidth = Mathf.Clamp(noteRight - noteX - noteLabelWidth, 0f, 340f);
+            Rect noteLabelRect = new Rect(noteX, noteY, noteLabelWidth, 32f);
+            Rect noteRect = new Rect(noteLabelRect.xMax, noteY + 2f, noteWidth, 28f);
             DrawSettingsFieldLabel(noteLabelRect, WfText("备注", "Note"));
             GUI.color = canEdit ? Color.white : Color.grey;
             config.Label = Widgets.TextField(noteRect, config.Label ?? string.Empty);
@@ -145,12 +174,12 @@ namespace AutoTranslator_Core
                     "ATC_ApiKeyNoteHint".Translate());
                 Text.Font = GameFont.Small;
             }
+            GUI.color = Color.white;
 
             bool enabled = config.Enabled;
-            DrawInlineSettingsCheckbox(enabledRect,
-                enabled ? WfText("已启用", "Enabled") : WfText("已停用", "Disabled"),
-                ref enabled, canEdit);
-            if (canEdit) config.Enabled = enabled;
+            if (WorkflowUiStyle.ToggleButton(enabledRect,
+                    enabled ? WfText("已启用", "Enabled") : WfText("已停用", "Disabled"), enabled, canEdit))
+                config.Enabled = !enabled;
 
             bool canDelete = Settings.ApiConfigs.Count > 1 && canEdit;
             bool deleteClicked = WorkflowUiStyle.Button(
@@ -161,6 +190,7 @@ namespace AutoTranslator_Core
                     WfText("至少保留一个 API", "At least one API must remain"));
             if (deleteClicked)
             {
+                _visibleApiKeys.Remove(config);
                 Settings.ApiConfigs.RemoveAt(index);
                 GUI.color = Color.white;
                 return false;
@@ -169,27 +199,28 @@ namespace AutoTranslator_Core
             GUI.color = config.Enabled ? (canEdit ? Color.white : Color.grey) :
                 new Color(0.55f, 0.55f, 0.55f, 0.85f);
             const float columnGap = 28f;
-            float leftWidth = Mathf.Clamp(content.width * 0.36f, 500f, 580f);
-            float rightX = content.x + leftWidth + columnGap;
+            float leftWidth = stacked ? content.width : Mathf.Clamp(content.width * 0.40f, 380f, 500f);
+            float rightX = stacked ? content.x : content.x + leftWidth + columnGap;
             float rightWidth = content.xMax - rightX;
-            const float leftLabelWidth = 250f;
-            const float rightLabelWidth = 105f;
+            float leftLabelWidth = Mathf.Min(250f, leftWidth * 0.53f);
+            float rightLabelWidth = stacked ? leftLabelWidth : 105f;
             float firstRowY = header.yMax + 6f;
 
             Rect rowA = new Rect(content.x, firstRowY, content.width, 36f);
             Rect leftA = new Rect(rowA.x, rowA.y, leftWidth, rowA.height);
-            Rect rightA = new Rect(rightX, rowA.y, rightWidth, rowA.height);
+            Rect rightA = new Rect(rightX, rowA.y + rightOffset, rightWidth, rowA.height);
             if (DrawSettingsDropdown(leftA, "ATC_Provider".Translate(),
-                    config.Provider.ToString(), leftLabelWidth, canEdit))
+                    ApiProviderDisplayName(config.Provider), leftLabelWidth, canEdit))
             {
                 List<FloatMenuOption> options = new List<FloatMenuOption>();
                 foreach (TranslatorProvider provider in Enum.GetValues(typeof(TranslatorProvider)))
                 {
                     TranslatorProvider captured = provider;
-                    options.Add(new FloatMenuOption(captured.ToString(), () =>
+                    options.Add(new FloatMenuOption(ApiProviderDisplayName(captured), () =>
                     {
                         config.Provider = captured;
                         config.SelectedModel = string.Empty;
+                        if (captured == TranslatorProvider.Player2) _visibleApiKeys.Remove(config);
                         AutoTranslatorAPI.ResetModelFetchState(config, clearModels: true);
                     }));
                 }
@@ -200,68 +231,147 @@ namespace AutoTranslator_Core
             {
                 config.CustomBaseUrl = Widgets.TextField(urlRect, config.CustomBaseUrl);
                 if (string.IsNullOrEmpty(config.CustomBaseUrl))
-                    Widgets.Label(urlRect, "  " + "ATC_CustomUrlOptional".Translate());
+                    Widgets.Label(urlRect, "  " + (player2
+                        ? Player2LocalApi.DefaultBaseUrl : "ATC_CustomUrlOptional".Translate().ToString()));
             }
 
-            Rect rowB = new Rect(content.x, rowA.yMax, content.width, 36f);
-            Rect leftB = new Rect(rowB.x, rowB.y, leftWidth, rowB.height);
-            Rect rightB = new Rect(rightX, rowB.y, rightWidth, rowB.height);
-            DrawStructuredOutputSelector(
-                DrawFixedLabeledControl(leftB, "ATC_StructuredOutput_Label".Translate(), leftLabelWidth),
-                config, canEdit);
-            Rect keyRect = DrawFixedLabeledControl(rightB, "API Key", rightLabelWidth);
-            if (player2)
-                Widgets.Label(keyRect, WfText("由 Player2 客户端处理", "Handled by the Player2 client"));
-            else
+            float tierRowY = rowA.yMax;
+            if (!player2)
             {
-                config.Key = Widgets.TextField(keyRect, config.Key);
-                if (string.IsNullOrEmpty(config.Key)) Widgets.Label(keyRect, "  " + "ATC_PasteKey".Translate());
+                Rect modeRow = new Rect(content.x, tierRowY, leftWidth, fieldHeight);
+                DrawStructuredOutputSelector(
+                    DrawFixedLabeledControl(modeRow, "ATC_StructuredOutput_Label".Translate(), leftLabelWidth),
+                    config, canEdit);
+                Rect keyRow = new Rect(rightX, tierRowY + rightOffset, rightWidth, fieldHeight);
+                DrawApiKeyField(DrawFixedLabeledControl(keyRow, "API Key", rightLabelWidth), config);
+                tierRowY += fieldHeight;
             }
 
-            Rect rowC = new Rect(content.x, rowB.yMax, content.width, 36f);
-            Rect leftC = new Rect(rowC.x, rowC.y, leftWidth, rowC.height);
-            Rect rightC = new Rect(rightX, rowC.y, rightWidth, rowC.height);
+            Rect tierRow = new Rect(content.x, tierRowY, leftWidth, fieldHeight);
+            Rect modelOrClientRow = new Rect(rightX, tierRowY + rightOffset, rightWidth, fieldHeight);
             DrawTranslationTaskTierSelector(
-                DrawFixedLabeledControl(leftC, "ATC_TaskTier_Label".Translate(), leftLabelWidth),
+                DrawFixedLabeledControl(tierRow, "ATC_TaskTier_Label".Translate(), leftLabelWidth),
                 config, canEdit, false);
-            DrawApiModelRow(rightC, config, canEdit, rightLabelWidth);
-
-            Rect rowD = new Rect(content.x, rowC.yMax, content.width, 36f);
-            Rect leftD = new Rect(rowD.x, rowD.y, leftWidth, rowD.height);
-            Rect rightD = new Rect(rightX, rowD.y, rightWidth, rowD.height);
-            DrawOutputTokenLimitControl(leftD, config, canEdit, leftLabelWidth);
-            DrawApiConnectionTestButton(rightD, config, canEdit);
-
-            Rect rowE = new Rect(content.x, rowD.yMax, content.width, 36f);
-            Rect thinkingRect = DrawFixedLabeledControl(
-                new Rect(rowE.x, rowE.y, leftWidth, rowE.height),
-                WfText("思考模式", "Reasoning mode"), leftLabelWidth);
-            DrawThinkingModeSelector(thinkingRect, config, canEdit && !player2);
-            if (config.Provider == TranslatorProvider.Custom_OpenAI)
-            {
-                bool usePlayer2 = config.UsePlayer2Protocol;
-                DrawInlineSettingsCheckbox(new Rect(rightX, rowE.y, rightWidth, rowE.height),
-                    WfText("使用 Player2 本地客户端", "Use Player2 desktop client"),
-                    ref usePlayer2, canEdit);
-                if (canEdit && usePlayer2 != config.UsePlayer2Protocol)
-                {
-                    config.UsePlayer2Protocol = usePlayer2;
-                    AutoTranslatorAPI.ResetModelFetchState(config, clearModels: true);
-                }
-            }
             if (player2)
             {
-                Rect clientRow = new Rect(content.x, rowE.yMax, content.width, 36f);
-                Rect idRect = DrawFixedLabeledControl(clientRow, "Player2 Game Client ID", leftLabelWidth);
+                Rect idRect = DrawFixedLabeledControl(modelOrClientRow, "Game Client ID", rightLabelWidth);
                 string editedId = Widgets.TextField(idRect, config.Player2GameClientId ?? string.Empty);
                 if (canEdit) config.Player2GameClientId = editedId;
-                TooltipHandler.TipRegion(clientRow, WfText(
+                TooltipHandler.TipRegion(modelOrClientRow, WfText(
                     "填写此 Mod 在 Player2 开发者后台登记的 Game Client ID。模型在 Player2 客户端中选择；本机地址端口不同可修改 Base URL。",
                     "Use this mod's Game Client ID from the Player2 developer dashboard. Select the model in the desktop app; change Base URL if its local port differs."));
+            }
+            else
+            {
+                DrawApiModelRow(modelOrClientRow, config, canEdit, rightLabelWidth);
+            }
+
+            Rect outputRow = new Rect(content.x, tierRow.yMax, leftWidth, fieldHeight);
+            Rect testRow = new Rect(rightX, outputRow.y + rightOffset, rightWidth, fieldHeight);
+            DrawOutputTokenLimitControl(outputRow, config, canEdit, leftLabelWidth);
+            DrawApiConnectionTestButton(testRow, config, canEdit);
+
+            if (!player2)
+            {
+                Rect thinkingRow = new Rect(content.x, outputRow.yMax, leftWidth, fieldHeight);
+                Rect thinkingControl = DrawFixedLabeledControl(
+                    thinkingRow, WfText("思考模式", "Reasoning mode"), leftLabelWidth);
+                DrawThinkingModeSelector(thinkingControl, config, canEdit);
             }
 
             GUI.color = Color.white;
             return true;
+        }
+
+        private static string ApiProviderDisplayName(TranslatorProvider provider)
+        {
+            return provider == TranslatorProvider.Player2
+                ? WfText("Player2 本地客户端", "Player2 Desktop") : provider.ToString();
+        }
+
+        internal void HideApiKeys()
+        {
+            _visibleApiKeys.Clear();
+        }
+
+        private void DrawApiKeyField(Rect rect, ApiKeyConfig config)
+        {
+            if (rect.width <= 0f) return;
+            float buttonWidth = Mathf.Min(38f, rect.width * 0.4f);
+            float gap = Mathf.Min(6f, rect.width * 0.1f);
+            Rect eyeRect = new Rect(rect.xMax - buttonWidth, rect.y, buttonWidth, rect.height);
+            Rect inputRect = new Rect(rect.x, rect.y, rect.width - buttonWidth - gap, rect.height);
+
+            bool visible = _visibleApiKeys.Contains(config);
+            if (WorkflowUiStyle.Button(eyeRect, string.Empty))
+            {
+                if (visible) _visibleApiKeys.Remove(config);
+                else _visibleApiKeys.Add(config);
+                visible = !visible;
+            }
+            DrawApiKeyEyeIcon(eyeRect, visible);
+            TooltipHandler.TipRegion(eyeRect, visible ? WfText("隐藏 API Key", "Hide API Key")
+                : WfText("显示 API Key", "Show API Key"));
+
+            string key = config.Key ?? string.Empty;
+            config.Key = visible ? Widgets.TextField(inputRect, key) : DrawMaskedApiKeyField(inputRect, key);
+            if (string.IsNullOrEmpty(config.Key))
+                Widgets.Label(inputRect, "  " + "ATC_PasteKey".Translate());
+        }
+
+        private static string DrawMaskedApiKeyField(Rect rect, string key)
+        {
+#if RIMWORLD_1_7
+            // Waylith's PasswordField passes the key through to its normal text renderer.
+            GUIStyle source = Text.CurTextFieldStyle;
+            if (!ReferenceEquals(source, _apiKeyInputStyleSource) ||
+                !ReferenceEquals(_maskedApiKeyInputStyle?.font, source.font))
+            {
+                _apiKeyInputStyleSource = source;
+                _maskedApiKeyInputStyle = new GUIStyle(source) { richText = false };
+            }
+
+            Color previousContentColor = GUI.contentColor;
+            try
+            {
+                GUI.contentColor = Color.clear;
+                key = GUI.TextField(rect, key, _maskedApiKeyInputStyle);
+            }
+            finally
+            {
+                GUI.contentColor = previousContentColor;
+            }
+
+            Rect maskRect = new Rect(rect.x + 5f, rect.y, Mathf.Max(0f, rect.width - 10f), rect.height);
+            WorkflowUiStyle.SingleLineLabel(maskRect, new string('*', key.Length), Text.Font);
+            return key;
+#else
+            return GUI.PasswordField(rect, key, '*', Text.CurTextFieldStyle);
+#endif
+        }
+
+        private static void DrawApiKeyEyeIcon(Rect rect, bool visible)
+        {
+            Vector2 center = rect.center;
+            float scale = Mathf.Min(1f, rect.width / 24f);
+            Color color = GUI.enabled ? Color.white : WorkflowUiStyle.MutedText;
+            Vector2[] outline = visible ? OpenEyeOutline : ClosedEyeOutline;
+            for (int i = 1; i < outline.Length; i++)
+                Widgets.DrawLine(center + outline[i - 1] * scale, center + outline[i] * scale, color, 1.5f * scale);
+            if (visible)
+            {
+                Widgets.DrawBoxSolid(new Rect(center.x - 2f * scale, center.y - 2f * scale,
+                    4f * scale, 4f * scale), color);
+            }
+            else
+            {
+                Widgets.DrawLine(center + new Vector2(-5f, 1f) * scale,
+                    center + new Vector2(-7f, 4f) * scale, color, 1.5f * scale);
+                Widgets.DrawLine(center + new Vector2(0f, 2.5f) * scale,
+                    center + new Vector2(0f, 6f) * scale, color, 1.5f * scale);
+                Widgets.DrawLine(center + new Vector2(5f, 1f) * scale,
+                    center + new Vector2(7f, 4f) * scale, color, 1.5f * scale);
+            }
         }
 
         private static void DrawSettingsThirdLevelTitle(Rect rect, string title)
@@ -281,18 +391,13 @@ namespace AutoTranslator_Core
         private void DrawApiModelRow(Rect row, ApiKeyConfig config, bool canEdit, float labelWidth)
         {
             Rect modelArea = DrawFixedLabeledControl(row, WfText("模型", "Model"), labelWidth);
-            if (Player2LocalApi.IsEnabled(config))
-            {
-                Widgets.Label(modelArea, WfText("在 Player2 客户端中选择", "Selected in the Player2 client"));
-                return;
-            }
             const float gap = 6f;
             const float selectWidth = 38f;
             const float refreshWidth = 38f;
             Rect refreshRect = new Rect(modelArea.xMax - refreshWidth, modelArea.y, refreshWidth, modelArea.height);
             Rect selectRect = new Rect(refreshRect.x - gap - selectWidth, modelArea.y, selectWidth, modelArea.height);
             Rect inputRect = new Rect(modelArea.x, modelArea.y,
-                Mathf.Max(60f, selectRect.x - gap - modelArea.x), modelArea.height);
+                Mathf.Max(0f, selectRect.x - gap - modelArea.x), modelArea.height);
 
             if (config.IsFetching)
             {
@@ -314,25 +419,21 @@ namespace AutoTranslator_Core
             }
 
             GUI.color = canEdit ? Color.white : Color.grey;
+            bool hasModels = config.FetchedModels.Count > 0;
             if (WorkflowUiStyle.Button(selectRect, "▼", WorkflowButtonStyle.Dropdown,
-                    canEdit && !config.IsFetching, GameFont.Tiny))
+                    canEdit && !config.IsFetching && hasModels, GameFont.Tiny))
             {
-                if (config.FetchedModels.Count > 0)
+                List<FloatMenuOption> options = new List<FloatMenuOption>();
+                foreach (string model in config.FetchedModels)
                 {
-                    List<FloatMenuOption> options = new List<FloatMenuOption>();
-                    foreach (string model in config.FetchedModels)
-                    {
-                        string captured = model;
-                        options.Add(new FloatMenuOption(captured, () => config.SelectedModel = captured));
-                    }
-                    Find.WindowStack.Add(new FloatMenu(options));
+                    string captured = model;
+                    options.Add(new FloatMenuOption(captured, () => config.SelectedModel = captured));
                 }
-                else
-                {
-                    Messages.Message("ATC_Msg_NoModelListManualInput".Translate().ToString(),
-                        MessageTypeDefOf.RejectInput, false);
-                }
+                Find.WindowStack.Add(new FloatMenu(options));
             }
+            TooltipHandler.TipRegion(selectRect, hasModels
+                ? WfText("选择模型", "Select model")
+                : "ATC_Msg_NoModelListManualInput".Translate().ToString());
 
             bool canRequest = canEdit && !AutoTranslatorAPI.HasOutstandingTranslationWork;
             if (WorkflowUiStyle.Button(refreshRect, "↻", WorkflowButtonStyle.Quiet,
@@ -353,7 +454,7 @@ namespace AutoTranslator_Core
             const float testWidth = 178f;
             Rect testRect = new Rect(row.xMax - testWidth, row.y + 2f, testWidth, row.height - 4f);
             bool canRequest = canEdit && !AutoTranslatorAPI.HasOutstandingTranslationWork;
-            bool modelReady = AutoTranslatorAPI.IsConfigReady(config);
+            string configurationProblem = AutoTranslatorAPI.GetWorkflowConfigurationProblem(config);
             if (config.IsTesting)
             {
                 GUI.color = Color.yellow;
@@ -363,18 +464,15 @@ namespace AutoTranslator_Core
                 Text.Anchor = previousAnchor;
             }
             else if (WorkflowUiStyle.Button(testRect, "ATC_TestConnection".Translate(),
-                         WorkflowButtonStyle.Primary, canRequest && modelReady, GameFont.Tiny))
+                         WorkflowButtonStyle.Primary, canRequest && configurationProblem == null, GameFont.Tiny))
             {
-                if (!config.Enabled)
-                    Messages.Message("ATC_Msg_ApiKeyDisabled".Translate().ToString(), MessageTypeDefOf.RejectInput, false);
-                else if (!AutoTranslatorAPI.IsConfigReady(config))
-                    Messages.Message(AutoTranslatorAPI.GetWorkflowConfigurationProblem(config) ??
-                        "ATC_EmptyConfigWarning".Translate().ToString(), MessageTypeDefOf.RejectInput, false);
-                else
-                    AutoTranslatorAPI.RunConnectionTest(config);
+                AutoTranslatorAPI.RunConnectionTest(config);
             }
-            if (!modelReady)
-                TooltipHandler.TipRegion(testRect, WfText("未配置大模型", "No language model configured"));
+            if (configurationProblem != null)
+                TooltipHandler.TipRegion(testRect, configurationProblem);
+            else if (!canRequest)
+                TooltipHandler.TipRegion(testRect, WfText(
+                    "等当前任务结束后再测试连接。", "Wait for the current task to finish before testing."));
         }
 
         private void DrawOutputTokenLimitControl(Rect row, ApiKeyConfig config, bool canEdit, float labelWidth)
@@ -611,28 +709,36 @@ namespace AutoTranslator_Core
 
         private void DrawGeneralDisplaySettings(Listing_Standard l)
         {
-            Rect panel = l.GetRect(88f);
+            const int rowCount = 5;
+            const float rowHeight = 34f;
+            const float rowGap = 6f;
+            string languageLabel = WfText("当前语言", "Language");
+            string languageValue = GetLangLabel(Settings.TargetLang);
+            string shortcutLabel = WfText("显示翻译快捷按钮", "Show translation shortcut");
+            string modNameLabel = WfText("翻译 Mod 名称", "Translate Mod names");
+            string reviewLabel = WfText("AI 复核", "AI review");
+            string dictionaryLabel = WfText("参考字典", "Reference dictionary");
+            float languageLabelWidth = WorkflowUiStyle.ButtonWidth(languageLabel);
+            float languageValueWidth = Mathf.Max(128f, WorkflowUiStyle.ButtonWidth(languageValue + "  ▾"));
+            Rect panel = l.GetRect(rowCount * rowHeight + (rowCount - 1) * rowGap + 6f);
             Rect content = DrawSettingsSectionBody(panel);
-            const float gap = 12f;
-            float controlWidth = (content.width - gap * 2f) / 3f;
-            Rect languageRect = new Rect(content.x, content.y + 3f, controlWidth, 36f);
-            Rect shortcutRect = new Rect(languageRect.xMax + gap, languageRect.y + 2f, controlWidth, languageRect.height - 4f);
-            Rect modNameRect = new Rect(shortcutRect.xMax + gap, languageRect.y, controlWidth, languageRect.height);
-
-            if (WorkflowUiStyle.ToggleButton(shortcutRect,
-                    WfText("显示翻译快捷按钮", "Show translation shortcut"), Settings.ShowWorldMainButton))
+            float y = content.y;
+            Rect NextRow(float width)
             {
-                Settings.ShowWorldMainButton = !Settings.ShowWorldMainButton;
-                WriteSettings();
+                Rect row = new Rect(content.x, y, Mathf.Min(width, content.width), rowHeight);
+                y += rowHeight + rowGap;
+                return row;
             }
-            TooltipHandler.TipRegion(shortcutRect, WfText(
-                "在游戏底部的主按钮栏显示“AI 翻译”按钮，点击可打开翻译界面。",
-                "Show the AI Translation button on the main button bar at the bottom of the game to open the translation window."));
+
+            Rect languageRect = NextRow(languageLabelWidth + languageValueWidth);
+            Rect shortcutRect = NextRow(WorkflowUiStyle.ToggleButtonWidth(shortcutLabel));
+            Rect modNameRect = NextRow(WorkflowUiStyle.ToggleButtonWidth(modNameLabel));
+            Rect reviewRect = NextRow(WorkflowUiStyle.ToggleButtonWidth(reviewLabel));
+            Rect dictionaryRect = NextRow(WorkflowUiStyle.ButtonWidth(dictionaryLabel));
 
             bool canEdit = !AutoTranslatorSettings.IsRunning;
             GUI.color = canEdit ? Color.white : Color.grey;
-            if (DrawSettingsDropdown(languageRect, WfText("当前语言", "Language"),
-                    GetLangLabel(Settings.TargetLang), Mathf.Min(120f, controlWidth * 0.35f), canEdit))
+            if (DrawSettingsDropdown(languageRect, languageLabel, languageValue, languageLabelWidth, canEdit))
             {
                 List<FloatMenuOption> options = new List<FloatMenuOption>();
                 foreach (TargetLanguage lang in Enum.GetValues(typeof(TargetLanguage)))
@@ -647,11 +753,18 @@ namespace AutoTranslator_Core
                 "The language used by this mod. It currently also selects the target language for AI and cloud translations; all buttons, titles, tips, and dialogs will follow this setting in a future interface-language update."));
             GUI.color = Color.white;
 
+            if (WorkflowUiStyle.ToggleButton(shortcutRect, shortcutLabel, Settings.ShowWorldMainButton))
+            {
+                Settings.ShowWorldMainButton = !Settings.ShowWorldMainButton;
+                WriteSettings();
+            }
+            TooltipHandler.TipRegion(shortcutRect, WfText(
+                "在游戏底部的主按钮栏显示“AI 翻译”按钮，点击可打开翻译界面。",
+                "Show the AI Translation button on the main button bar at the bottom of the game to open the translation window."));
+
             bool translateNames = Settings.TranslateWorkbenchModNames;
             bool modelReady = AutoTranslatorAPI.HasUsableWorkflowConfiguration(TranslationTaskTier.Bulk);
-            if (WorkflowUiStyle.ToggleButton(
-                    new Rect(modNameRect.x, modNameRect.y + 2f, modNameRect.width, modNameRect.height - 4f),
-                    WfText("翻译 Mod 名称", "Translate Mod names"), translateNames,
+            if (WorkflowUiStyle.ToggleButton(modNameRect, modNameLabel, translateNames,
                     (canEdit || ModNameTranslationCache.IsRunning) && (modelReady || translateNames)))
                 translateNames = !translateNames;
             if (translateNames != Settings.TranslateWorkbenchModNames)
@@ -666,9 +779,16 @@ namespace AutoTranslator_Core
                 : WfText("翻译工作台中可见的 Mod 名称，译名与原名一起显示。会消耗大模型用量，已有译名会保存在本地。",
                     "Translate visible Mod names in the workbench and display both names. Uses model tokens; translations are cached locally."));
 
-            Rect dictionaryRect = new Rect(content.x, languageRect.yMax + 8f, content.width, 32f);
-            if (WorkflowUiStyle.Button(dictionaryRect, WfText("参考字典", "Reference dictionary"),
-                    WorkflowButtonStyle.Quiet, true))
+            if (WorkflowUiStyle.ToggleButton(reviewRect, reviewLabel, Settings.EnableOneClickAiReview, canEdit))
+            {
+                Settings.EnableOneClickAiReview = !Settings.EnableOneClickAiReview;
+                WriteSettings();
+            }
+            TooltipHandler.TipRegion(reviewRect, WfText(
+                "关闭后，一键翻译会跳过 AI 复核。仍可在工作台手动复核。",
+                "When off, one-click translation skips AI review. You can still review manually in the workbench."));
+
+            if (WorkflowUiStyle.Button(dictionaryRect, dictionaryLabel, WorkflowButtonStyle.Accent))
                 Find.WindowStack.Add(new Window_ReferenceDictionary());
             TooltipHandler.TipRegion(dictionaryRect, WfText(
                 "查看自带词条，也可以添加或修改常用词的译法。只影响之后的翻译。",
@@ -681,24 +801,6 @@ namespace AutoTranslator_Core
             if (drawRail)
                 Widgets.DrawBoxSolid(new Rect(panel.x, panel.y, 4f, panel.height), WorkflowUiStyle.GoodText);
             return new Rect(panel.x + 16f, panel.y + 3f, panel.width - 28f, panel.height - 6f);
-        }
-
-        private static void DrawInlineSettingsCheckbox(Rect row, string label, ref bool value, bool canEdit)
-        {
-            bool previous = value;
-            const float checkboxSize = 22f;
-            Widgets.Checkbox(new Vector2(row.x, row.y + (row.height - checkboxSize) * 0.5f),
-                ref value, checkboxSize, !canEdit);
-            TextAnchor previousAnchor = Text.Anchor;
-            Text.Anchor = TextAnchor.MiddleLeft;
-            GUI.color = canEdit ? Color.white : WorkflowUiStyle.MutedText;
-            Rect labelRect = new Rect(row.x + checkboxSize + 7f, row.y,
-                Mathf.Max(0f, row.width - checkboxSize - 7f), row.height);
-            Widgets.Label(labelRect, label ?? string.Empty);
-            if (canEdit && Widgets.ButtonInvisible(labelRect)) value = !value;
-            GUI.color = Color.white;
-            Text.Anchor = previousAnchor;
-            if (!canEdit) value = previous;
         }
 
         private static Rect DrawInlineLabeledControl(Rect row, string label, float controlWidth,
@@ -808,22 +910,23 @@ namespace AutoTranslator_Core
             Rect threadControl = DrawSettingsSliderRow(threadRow,
                 WfText("AI API 并发请求数", "Concurrent AI API requests"), Settings.MaxThreads.ToString());
             int selectedThreads = (int)Widgets.HorizontalSlider(
-                threadControl, Settings.MaxThreads, 1f, 30f, false, string.Empty);
+                threadControl, Settings.MaxThreads, 1f, AutoTranslatorSettings.MaxAiRequestConcurrency,
+                false, string.Empty);
             if (canEdit) Settings.MaxThreads = selectedThreads;
-            TooltipHandler.TipRegion(threadRow, "ATC_MaxThreadsTip".Translate());
 
             Rect dllRow = new Rect(content.x, threadRow.yMax, content.width, 38f);
-            int dllConcurrency = Math.Max(1, Math.Min(8, Settings.DllAnalysisMaxConcurrency));
+            int dllConcurrency = Settings.GetResolvedDllAnalysisMaxConcurrency();
             Rect dllControl = DrawSettingsSliderRow(dllRow,
-                WfText("DLL 分析并发 Mod 数", "Concurrent DLL-analysis Mods"), dllConcurrency.ToString());
+                WfText("DLL 分析基础并发数", "Base DLL-analysis concurrency"), dllConcurrency.ToString());
             int selected = (int)Widgets.HorizontalSlider(
-                dllControl, dllConcurrency, 1f, 8f, false, string.Empty);
-            if (canEdit) Settings.DllAnalysisMaxConcurrency = Math.Max(1, Math.Min(8, selected));
+                dllControl, dllConcurrency, 1f, AutoTranslatorSettings.MaxAnalysisBaseConcurrency,
+                false, string.Empty);
+            if (canEdit) Settings.DllAnalysisMaxConcurrency = selected;
             TooltipHandler.TipRegion(
                 dllRow,
                 WfText(
-                    "限制同时分析的 Mod 数量；每个 Mod 内的 DLL 仍按顺序分析，运行时 Harmony 扫描仍全局串行。本设置不影响大模型 API 并发。",
-                    "Limits concurrent Mods. DLLs inside a Mod remain sequential and runtime Harmony scanning remains globally serialized."));
+                    "DLL 分析默认 6 路，这批每满 100 个 Mod 再加 1 路。每个 Mod 内的 DLL 依次分析，运行时 Harmony 扫描依次执行。",
+                    "DLL analysis defaults to 6 workers and adds 1 for every 100 Mods in the batch. DLLs within a Mod and runtime Harmony scans run in sequence."));
 
             Rect timeoutRow = new Rect(content.x, dllRow.yMax, content.width, 38f);
             Rect timeoutControl = DrawSettingsSliderRow(timeoutRow,
@@ -1060,8 +1163,8 @@ namespace AutoTranslator_Core
                 ref translate, modelReady || translate);
             TooltipHandler.TipRegion(toggles[1], !modelReady
                 ? WfText("未配置大模型", "No language model configured")
-                : WfText("开启后，遇到未翻译的文字会调用大模型。关闭后只显示已经保存的译文。",
-                    "Use the model for new UI text. When disabled, only saved translations are applied."));
+                : WfText("开启 UI 拦截后，此开关允许调用大模型翻译新文字，会消耗模型用量。",
+                    "When UI interception is on, this allows model requests for new text and uses model quota."));
             if (translate != Settings.EnableUINewTranslation)
             {
                 Settings.EnableUINewTranslation = translate;
@@ -1100,22 +1203,14 @@ namespace AutoTranslator_Core
             if (AutoTranslatorSettings.IsCancellationRequested)
             {
                 bool stopped = !AutoTranslatorSettings.IsStopping && !AutoTranslatorSettings.IsRunning;
-                bool canResume = stopped && modelReady;
-                string resumeLabel = stopped ? WfText("恢复 UI 自动翻译", "Resume automatic UI translation")
+                string resumeLabel = stopped ? WfText("恢复翻译", "Resume translation")
                     : WfText("正在停止翻译…", "Stopping translation…");
                 Rect resumeRect = new Rect(content.x, noteRow.yMax + CompatibilityRowGap,
                     Mathf.Min(content.width, WorkflowUiStyle.ButtonWidth(resumeLabel)), CompatibilityRowHeight);
-                if (!modelReady) TooltipHandler.TipRegion(resumeRect, WfText("未配置大模型", "No language model configured"));
                 if (WorkflowUiStyle.Button(resumeRect,
                     resumeLabel,
-                    WorkflowButtonStyle.Quiet, canResume))
-                {
+                    WorkflowButtonStyle.Quiet, stopped))
                     AutoTranslatorSettings.ResetPipelineCancellation();
-                    Settings.EnableLegacyUIInterceptor = true;
-                    Settings.EnableUINewTranslation = true;
-                    UIInterceptionModeController.Refresh();
-                    WriteSettings();
-                }
             }
         }
 
@@ -1184,8 +1279,11 @@ namespace AutoTranslator_Core
             Rect panel = l.GetRect(102f);
             Rect content = DrawSettingsSectionBody(panel, drawRail);
 
-            Rect enableRect = new Rect(content.x, content.y, content.width, 30f);
-            DrawInlineSettingsCheckbox(enableRect, "ATC_UsageBudget_Enable".Translate(), ref enabled, canEdit);
+            string enableLabel = "ATC_UsageBudget_Enable".Translate();
+            Rect enableRect = new Rect(content.x, content.y,
+                Mathf.Min(content.width, WorkflowUiStyle.ToggleButtonWidth(enableLabel)), 30f);
+            if (WorkflowUiStyle.ToggleButton(enableRect, enableLabel, enabled, canEdit))
+                enabled = !enabled;
             TooltipHandler.TipRegion(enableRect, "ATC_UsageBudget_EnableTooltip".Translate());
 
             GUI.color = canEdit && enabled ? Color.white : Color.grey;
@@ -1316,9 +1414,7 @@ namespace AutoTranslator_Core
             }
             TooltipHandler.TipRegion(
                 row,
-                AutoTranslatorMod.WfText(
-                    "新版工作流优先选用精细档，其次标准档，再其次批量档；不要求必须配置批量档。",
-                    "The workflow prefers Precision, then Standard, then Bulk. A Bulk configuration is not required."));
+                "ATC_TaskTier_Tooltip".Translate());
             GUI.color = Color.white;
         }
 

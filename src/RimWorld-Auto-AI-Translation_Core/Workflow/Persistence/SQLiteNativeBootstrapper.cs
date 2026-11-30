@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
@@ -11,6 +12,10 @@ namespace AutoTranslator_Core.Workflow.Persistence
         private const int RtldNow = 2;
         private const int LinuxRtldGlobal = 0x100;
         private const int MacRtldGlobal = 0x8;
+        private static readonly object PrepareGate = new object();
+#if RIMWORLD_1_7
+        private static readonly HashSet<Assembly> MacProviders = new HashSet<Assembly>();
+#endif
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern IntPtr LoadLibraryW(string fileName);
@@ -42,20 +47,52 @@ namespace AutoTranslator_Core.Workflow.Persistence
             VerifyHash(sourceNativePath, expectedHash);
 
             string destinationDirectory = Path.Combine(generatedPackRoot, "Runtime", "SQLite", "3.53.4", runtimeId);
-            Directory.CreateDirectory(destinationDirectory);
             string destinationNativePath = Path.Combine(destinationDirectory, nativeFileName);
-            if (!File.Exists(destinationNativePath) || !HashMatches(destinationNativePath, expectedHash))
+            lock (PrepareGate)
             {
-                string temporaryPath = destinationNativePath + ".tmp." + Guid.NewGuid().ToString("N");
-                File.Copy(sourceNativePath, temporaryPath, true);
-                VerifyHash(temporaryPath, expectedHash);
-                if (File.Exists(destinationNativePath)) File.Delete(destinationNativePath);
-                File.Move(temporaryPath, destinationNativePath);
+                Directory.CreateDirectory(destinationDirectory);
+                if (!File.Exists(destinationNativePath) || !HashMatches(destinationNativePath, expectedHash))
+                {
+                    string temporaryPath = destinationNativePath + ".tmp." + Guid.NewGuid().ToString("N");
+                    File.Copy(sourceNativePath, temporaryPath, true);
+                    VerifyHash(temporaryPath, expectedHash);
+                    if (File.Exists(destinationNativePath)) File.Delete(destinationNativePath);
+                    File.Move(temporaryPath, destinationNativePath);
+                }
+
+#if RIMWORLD_1_7
+                if (runtimeId.StartsWith("osx-", StringComparison.Ordinal))
+                    return LoadMacProvider(providerPath, destinationNativePath);
+#endif
+                PreloadNative(destinationNativePath, runtimeId);
+                return Assembly.LoadFrom(providerPath);
+            }
+        }
+
+#if RIMWORLD_1_7
+        private static Assembly LoadMacProvider(string providerPath, string nativePath)
+        {
+            Assembly provider = Assembly.LoadFrom(providerPath);
+            if (MacProviders.Contains(provider)) return provider;
+
+            // On CoreCLR, preloading the file does not bind the provider's
+            // separate import of e_sqlite3 to that handle on macOS.
+            IntPtr handle = NativeLibrary.Load(Path.GetFullPath(nativePath));
+            try
+            {
+                NativeLibrary.SetDllImportResolver(provider, (libraryName, _, _) =>
+                    string.Equals(libraryName, "e_sqlite3", StringComparison.Ordinal) ? handle : IntPtr.Zero);
+            }
+            catch
+            {
+                NativeLibrary.Free(handle);
+                throw;
             }
 
-            PreloadNative(destinationNativePath, runtimeId);
-            return Assembly.LoadFrom(providerPath);
+            MacProviders.Add(provider);
+            return provider;
         }
+#endif
 
         private static string GetRuntimeId()
         {
@@ -64,7 +101,15 @@ namespace AutoTranslator_Core.Workflow.Persistence
             if (RuntimeInformation.IsOSPlatform(OSPlatform.Linux))
                 return Environment.Is64BitProcess ? "linux-x64" : ThrowUnsupported("linux-x86");
             if (RuntimeInformation.IsOSPlatform(OSPlatform.OSX))
-                return RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? "osx-arm64" : "osx-x64";
+            {
+                Architecture architecture = RuntimeInformation.ProcessArchitecture;
+                switch (architecture)
+                {
+                    case Architecture.Arm64: return "osx-arm64";
+                    case Architecture.X64: return "osx-x64";
+                    default: return ThrowUnsupported("osx-" + architecture.ToString().ToLowerInvariant());
+                }
+            }
             return ThrowUnsupported(RuntimeInformation.OSDescription);
         }
 

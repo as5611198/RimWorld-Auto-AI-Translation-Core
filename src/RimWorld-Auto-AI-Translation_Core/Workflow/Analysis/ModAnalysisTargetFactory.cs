@@ -117,10 +117,14 @@ namespace AutoTranslator_Core.Workflow.Analysis
         {
             if (mod?.RootDir == null)
                 throw new ArgumentException("Mod metadata is incomplete.", nameof(mod));
+            string packageId = mod.PackageId;
+            if (!string.IsNullOrWhiteSpace(packageId))
+                return WorkflowIdentity.CreateModIdentity(packageId, null, null, null);
+
             string root = Path.GetFullPath(mod.RootDir.FullName)
                 .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
             return WorkflowIdentity.CreateModIdentity(
-                mod.PackageId, ReadAuthors(mod), mod.Name, Path.GetFileName(root));
+                packageId, ReadAuthors(mod), mod.Name, Path.GetFileName(root));
         }
 
         private static string ReadAuthors(ModMetaData mod)

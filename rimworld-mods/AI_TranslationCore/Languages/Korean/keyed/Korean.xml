@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LanguageData>
-  <ATC_ModTitle>AI 지능형 번역 네트워크(AI Translation Network) V4.6 INTERNAL BETA</ATC_ModTitle>
+  <ATC_ModTitle>AI 지능형 번역 네트워크(AI Translation Network) 4.6</ATC_ModTitle>
   <ATC_TargetLang>대상 언어</ATC_TargetLang>
   <ATC_Lang_Traditional>번체 중국어 (Traditional Chinese)</ATC_Lang_Traditional>
   <ATC_Lang_Simplified>간체 중국어 (Simplified Chinese)</ATC_Lang_Simplified>
@@ -93,7 +93,6 @@
   <ATC_StartFullScan>모든 모드 일괄 번역</ATC_StartFullScan>
   <ATC_EmptyConfigWarning>최소한 하나의 유효한 API 구성을 설정해 주세요!</ATC_EmptyConfigWarning>
   <ATC_MaxThreads>동시 스레드 수 (Max Threads)</ATC_MaxThreads>
-  <ATC_MaxThreadsTip>강력 추천: 활성화된 인터페이스 수 x 3</ATC_MaxThreadsTip>
   <ATC_Log_ApiRecovered>[API] 재연결 성공! 생산 라인이 다시 고속 가동됩니다.</ATC_Log_ApiRecovered>
   <ATC_Log_ApiRetry>[API] 번역 서버가 바쁘거나 시간 초과되었습니다. {0}초 후 재시도합니다...</ATC_Log_ApiRetry>
   <ATC_Log_ApiFallback>[API] 블록 번역이 완전히 실패했습니다! '강등 1대1 모드'를 활성화하여 한 문장씩 독파 중...</ATC_Log_ApiFallback>

@@ -95,6 +95,8 @@ namespace AutoTranslator_Core
                 string player2GameClientId = null, bool usePlayer2Protocol = false)
             {
                 if (tcs == null) return -1;
+                if (usePlayer2Protocol && provider == TranslatorProvider.Custom_OpenAI)
+                    provider = TranslatorProvider.Player2;
 
                 int requestId = ++nextRequestId;
                 ActiveTranslationRequest active = new ActiveTranslationRequest
@@ -114,7 +116,7 @@ namespace AutoTranslator_Core
                 {
                     active.Coroutine = StartCoroutine(ExecuteGuardedRequestCoroutine(
                         active, url, jsonBody, apiKey, provider, timeoutSeconds,
-                        player2GameClientId, usePlayer2Protocol));
+                        player2GameClientId));
                     if (active.Coroutine == null && !active.IsCompleted)
                         FailRequestExecution(active);
                 }
@@ -130,11 +132,11 @@ namespace AutoTranslator_Core
             private IEnumerator ExecuteGuardedRequestCoroutine(
                 ActiveTranslationRequest active, string url, string jsonBody,
                 string apiKey, TranslatorProvider provider, int timeoutSeconds,
-                string player2GameClientId, bool usePlayer2Protocol)
+                string player2GameClientId)
             {
                 IEnumerator execution = ExecuteRequestCoroutine(
                     active, url, jsonBody, apiKey, provider, timeoutSeconds,
-                    player2GameClientId, usePlayer2Protocol);
+                    player2GameClientId);
                 try
                 {
                     while (!active.IsCompleted)
@@ -216,7 +218,7 @@ namespace AutoTranslator_Core
             // EN: This method executes request coroutine.
             private IEnumerator ExecuteRequestCoroutine(ActiveTranslationRequest active, string url,
                 string jsonBody, string apiKey, TranslatorProvider provider, int timeoutSeconds,
-                string player2GameClientId, bool usePlayer2Protocol)
+                string player2GameClientId)
             {
                 // FinishRequest owns disposal on every terminal path, including an external stop.
                 UnityWebRequest webRequest = new UnityWebRequest(url, "POST");
@@ -226,8 +228,7 @@ namespace AutoTranslator_Core
                 webRequest.uploadHandler = new UploadHandlerRaw(bodyRaw);
                 webRequest.downloadHandler = new DownloadHandlerBuffer();
                 webRequest.useHttpContinue = false;
-                foreach (var header in ApiRequestHeaders.Build(
-                    provider, apiKey, player2GameClientId, usePlayer2Protocol))
+                foreach (var header in ApiRequestHeaders.Build(provider, apiKey, player2GameClientId))
                     webRequest.SetRequestHeader(header.Key, header.Value);
 
                 webRequest.timeout = timeoutSeconds > 0 ? timeoutSeconds : 60;
@@ -248,7 +249,11 @@ namespace AutoTranslator_Core
                 }
 
                 if (active.IsCompleted) yield break;
+#if RIMWORLD_1_5
+                CaptureRequestDiagnostics(active, webRequest, UnityWebRequestCompat.GetResultName(webRequest));
+#else
                 CaptureRequestDiagnostics(active, webRequest, webRequest.result.ToString());
+#endif
                 string safeText = string.Empty;
                 if (webRequest.downloadHandler != null)
                 {

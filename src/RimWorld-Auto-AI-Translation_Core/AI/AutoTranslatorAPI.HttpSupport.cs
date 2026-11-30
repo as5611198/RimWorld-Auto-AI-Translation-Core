@@ -27,7 +27,21 @@ namespace AutoTranslator_Core
         public static bool IsSuccess(UnityEngine.Networking.UnityWebRequest request)
         {
             if (request == null) return false;
+#if RIMWORLD_1_5
+            return request.isDone && !request.isNetworkError && !request.isHttpError;
+#else
             return request.result == UnityEngine.Networking.UnityWebRequest.Result.Success;
+#endif
         }
+
+#if RIMWORLD_1_5
+        public static string GetResultName(UnityEngine.Networking.UnityWebRequest request)
+        {
+            if (!request.isDone) return "InProgress";
+            if (request.isNetworkError) return "ConnectionError";
+            if (request.isHttpError) return "ProtocolError";
+            return "Success";
+        }
+#endif
     }
 }

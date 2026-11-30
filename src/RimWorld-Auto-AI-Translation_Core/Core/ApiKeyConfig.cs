@@ -41,7 +41,6 @@ namespace AutoTranslator_Core
         // 這個欄位保存 CustomBase網址 的執行狀態或快取資料。
         // EN: This field stores custom base URL runtime state or cached data.
         public string CustomBaseUrl = "";
-        public bool UsePlayer2Protocol = false;
         public string Player2GameClientId = "";
         // 這個欄位保存 Selected模型 的執行狀態或快取資料。
         // EN: This field stores selected model runtime state or cached data.
@@ -100,7 +99,12 @@ namespace AutoTranslator_Core
             Scribe_Values.Look(ref Enabled, "Enabled", true);
             Scribe_Values.Look(ref Key, "Key", "");
             Scribe_Values.Look(ref CustomBaseUrl, "CustomBaseUrl", "");
-            Scribe_Values.Look(ref UsePlayer2Protocol, "UsePlayer2Protocol", false);
+            if (Scribe.mode == LoadSaveMode.LoadingVars && Provider == TranslatorProvider.Custom_OpenAI)
+            {
+                bool legacyPlayer2Protocol = false;
+                Scribe_Values.Look(ref legacyPlayer2Protocol, "UsePlayer2Protocol", false);
+                if (legacyPlayer2Protocol) Provider = TranslatorProvider.Player2;
+            }
             Scribe_Values.Look(ref Player2GameClientId, "Player2GameClientId", "");
             Scribe_Values.Look(ref SelectedModel, "SelectedModel", "");
             Scribe_Values.Look(

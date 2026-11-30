@@ -57,7 +57,18 @@ namespace AutoTranslator_Core.Workflow.Synchronization
 
         public static string CreateKey(string relativePath, string entryKey)
         {
+            entryKey = QuestTranslationPath.LogicalFileKey(relativePath, entryKey);
             return (relativePath ?? string.Empty).Replace('\\', '/') + "\n" + (entryKey ?? string.Empty);
+        }
+
+        internal void AddEntry(ObservedTranslationEntry entry)
+        {
+            string key = CreateKey(entry.RelativePath, entry.EntryKey);
+            if (Entries.TryGetValue(key, out var previous) &&
+                QuestTranslationPath.HasSlateRefSuffix(previous.EntryKey) &&
+                !QuestTranslationPath.HasSlateRefSuffix(entry.EntryKey))
+                return;
+            Entries[key] = entry;
         }
     }
 
@@ -72,6 +83,7 @@ namespace AutoTranslator_Core.Workflow.Synchronization
 
     internal sealed class TranslationFileIndex
     {
+        private const string DefInjectedCacheVersion = "definjected-2:";
         private readonly string _packRoot;
         private readonly WorkflowRepository _repository;
 
@@ -83,8 +95,41 @@ namespace AutoTranslator_Core.Workflow.Synchronization
 
         public string PackRoot => _packRoot;
 
+        internal TranslationFileIndexResult ReadPendingFiles(
+            string targetLanguage, IEnumerable<PendingFileOperationRecord> operations, CancellationToken cancellationToken)
+        {
+            var result = new TranslationFileIndexResult();
+            foreach (string relativePath in operations.Where(operation => !operation.HasNewerOperation)
+                         .Select(operation => operation.RelativePath)
+                         .Distinct(WorkflowPath.Comparer))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                try
+                {
+                    string file = Path.Combine(_packRoot, relativePath);
+                    bool isDll = string.Equals(Path.GetExtension(file), ".json", StringComparison.OrdinalIgnoreCase);
+                    byte[] bytes;
+                    try { bytes = File.ReadAllBytes(file); }
+                    catch (FileNotFoundException) { continue; }
+                    catch (DirectoryNotFoundException) { continue; }
+                    List<ObservedTranslationEntry> entries = isDll
+                        ? ReadDllManifest(bytes, relativePath, targetLanguage)
+                        : ReadXml(bytes, relativePath);
+                    foreach (ObservedTranslationEntry entry in entries)
+                        result.AddEntry(entry);
+                }
+                catch (Exception ex)
+                {
+                    result.FailedRelativePaths.Add(relativePath);
+                    result.Diagnostics.Add(relativePath + ": " + ex.Message);
+                }
+            }
+            return result;
+        }
+
         public TranslationFileIndexResult Build(
-            string targetLanguage, CancellationToken cancellationToken, bool forceContentRead = false)
+            string targetLanguage, CancellationToken cancellationToken,
+            bool forceContentRead = false, ISet<string> recheckPaths = null)
         {
             TranslationFileIndexResult result = new TranslationFileIndexResult();
             Dictionary<string, TranslationFileCacheRecord> previous =
@@ -113,7 +158,7 @@ namespace AutoTranslator_Core.Workflow.Synchronization
                     try
                     {
                         if (ReadFileWithCache(file, previous, current, result, false,
-                            forceContentRead: forceContentRead))
+                            forceContentRead: forceContentRead || recheckPaths?.Contains(Relative(file)) == true))
                             result.ChangedRelativePaths.Add(Relative(file));
                     }
                     catch (Exception ex) { PreserveFailedFile(file, previous, current, result, ex); }
@@ -132,7 +177,7 @@ namespace AutoTranslator_Core.Workflow.Synchronization
                 try
                 {
                     if (ReadFileWithCache(manifestPath, previous, current, result, true, targetLanguage,
-                        forceContentRead))
+                        forceContentRead || recheckPaths?.Contains(Relative(manifestPath)) == true))
                         result.ChangedRelativePaths.Add(Relative(manifestPath));
                 }
                 catch (Exception ex) { PreserveFailedFile(manifestPath, previous, current, result, ex); }
@@ -191,7 +236,7 @@ namespace AutoTranslator_Core.Workflow.Synchronization
                 return;
             }
             foreach (ObservedTranslationEntry entry in entries)
-                result.Entries[TranslationFileIndexResult.CreateKey(entry.RelativePath, entry.EntryKey)] = entry;
+                result.AddEntry(entry);
             current.Add(cached);
             if (Path.GetExtension(file).Equals(".xml", StringComparison.OrdinalIgnoreCase))
                 SeedRuntimeXmlCache(file, entries);
@@ -210,8 +255,10 @@ namespace AutoTranslator_Core.Workflow.Synchronization
             FileInfo fileInfo = new FileInfo(file);
             List<ObservedTranslationEntry> entries;
             bool contentChanged = true;
+            bool defInjected = !dllManifest && TranslationXmlDictionaryParser.IsDefInjectedPath(relative);
             previous.TryGetValue(relative, out TranslationFileCacheRecord cached);
             if (!forceContentRead && cached != null &&
+                (!defInjected || cached.ContentHash.StartsWith(DefInjectedCacheVersion, StringComparison.Ordinal)) &&
                 cached.FileLength == fileInfo.Length &&
                 cached.LastWriteUtc.HasValue &&
                 cached.LastWriteUtc.Value == fileInfo.LastWriteTimeUtc)
@@ -224,7 +271,7 @@ namespace AutoTranslator_Core.Workflow.Synchronization
             else
             {
                 byte[] bytes = File.ReadAllBytes(file);
-                string hash = Hash(bytes);
+                string hash = (defInjected ? DefInjectedCacheVersion : string.Empty) + Hash(bytes);
                 if (cached != null && string.Equals(cached.ContentHash, hash, StringComparison.Ordinal))
                 {
                     entries = JsonConvert.DeserializeObject<List<ObservedTranslationEntry>>(cached.EntriesJson) ??
@@ -247,7 +294,7 @@ namespace AutoTranslator_Core.Workflow.Synchronization
                 });
             }
             foreach (ObservedTranslationEntry entry in entries)
-                result.Entries[TranslationFileIndexResult.CreateKey(entry.RelativePath, entry.EntryKey)] = entry;
+                result.AddEntry(entry);
             if (!dllManifest) SeedRuntimeXmlCache(file, entries);
             return contentChanged;
         }
@@ -270,15 +317,15 @@ namespace AutoTranslator_Core.Workflow.Synchronization
             XDocument document;
             using (MemoryStream stream = new MemoryStream(bytes, false))
                 document = XDocument.Load(stream, LoadOptions.PreserveWhitespace);
-            if (document.Root == null) return entries;
-            foreach (XElement element in document.Root.Elements().Where(item => !item.HasElements))
+            foreach (var entry in TranslationXmlDictionaryParser.ReadFlatEntries(
+                         document.Root, TranslationXmlDictionaryParser.IsDefInjectedPath(relative)))
             {
                 ObservedTranslationEntry observed = new ObservedTranslationEntry
                 {
                     RelativePath = relative,
-                    EntryKey = element.Name.LocalName,
-                    Text = element.Value,
-                    TextHash = WorkflowIdentity.HashText(element.Value)
+                    EntryKey = entry.Key,
+                    Text = entry.Value,
+                    TextHash = WorkflowIdentity.HashText(entry.Value)
                 };
                 entries.Add(observed);
             }
@@ -341,6 +388,12 @@ namespace AutoTranslator_Core.Workflow.Synchronization
         public int FailedPendingOperations { get; set; }
         public long DurationMilliseconds { get; set; }
         public List<string> Diagnostics { get; set; } = new List<string>();
+        internal RuntimeTranslationRefreshScope RecoveryRefreshScope { get; set; }
+        internal HashSet<string> RecoveredXmlPaths { get; } = new HashSet<string>(WorkflowPath.Comparer);
+        internal bool HasPendingFileConflicts { get; set; }
+        internal Dictionary<string, Guid> SupersededPendingOperations { get; } =
+            new Dictionary<string, Guid>(StringComparer.Ordinal);
+        internal HashSet<string> RecoveredTranslationIds { get; } = new HashSet<string>(StringComparer.Ordinal);
     }
 
     internal sealed class TranslationFileSynchronizer
@@ -363,7 +416,8 @@ namespace AutoTranslator_Core.Workflow.Synchronization
             CancellationToken cancellationToken,
             string targetLanguage = null,
             bool restoredFilesAreAuthoritative = false,
-            ICollection<TranslationBackupOrigin> restoredOrigins = null)
+            ICollection<TranslationBackupOrigin> restoredOrigins = null,
+            TranslationSynchronizationResult result = null)
         {
             Stopwatch stopwatch = Stopwatch.StartNew();
             if (string.IsNullOrWhiteSpace(targetLanguage))
@@ -376,25 +430,28 @@ namespace AutoTranslator_Core.Workflow.Synchronization
                 .ToDictionary(group => group.Key, group => group.Single(), StringComparer.Ordinal);
             AutoTranslatorSettings.AddDebugLog(
                 "workflow.synchronization start targetLanguage=" + (targetLanguage ?? string.Empty));
+            List<PendingFileOperationRecord> pendingOperations = _repository.GetPendingFileOperations(targetLanguage);
+            var pendingPaths = new HashSet<string>(
+                pendingOperations.Select(operation => operation.RelativePath), WorkflowPath.Comparer);
             // A restored file can have the same timestamp and length as the file
             // it replaces. Read its bytes before trusting any cached observations.
             TranslationFileIndexResult index = _index.Build(
-                targetLanguage, cancellationToken, forceContentRead: restoredFilesAreAuthoritative);
+                targetLanguage, cancellationToken, forceContentRead: restoredFilesAreAuthoritative,
+                recheckPaths: pendingPaths);
             if (restoredFilesAreAuthoritative)
                 index.ChangedRelativePaths.UnionWith(_repository.GetTranslationBackupOutputPaths());
-            TranslationSynchronizationResult result = new TranslationSynchronizationResult
-            {
-                IndexedEntries = index.Entries.Count,
-                IndexedFiles = index.IndexedFiles,
-                Diagnostics = index.Diagnostics
-            };
+            result = result ?? new TranslationSynchronizationResult();
+            result.IndexedEntries = index.Entries.Count;
+            result.IndexedFiles = index.IndexedFiles;
+            result.Diagnostics.AddRange(index.Diagnostics);
 
             WorkflowTaskCoordinator.Instance.ReportStage(
                 string.Empty,
                 "恢复未完成的译文文件操作",
                 "⏳ 译文状态同步：恢复未完成的文件操作",
                 "workflow.synchronization pending-operations start");
-            RecoverPendingOperations(targetLanguage, index, result, cancellationToken);
+            result.FailedPendingOperations = 0;
+            RecoverPendingOperations(pendingOperations, index, result, cancellationToken);
             WorkflowTaskCoordinator.Instance.ReportStage(
                 string.Empty,
                 "读取上次同步基线",
@@ -634,7 +691,8 @@ namespace AutoTranslator_Core.Workflow.Synchronization
                 }
                 if (candidate.TranslationState != CandidateTranslationState.Translated)
                 {
-                    if (candidate.TranslationState == CandidateTranslationState.Translating)
+                    if (candidate.TranslationState == CandidateTranslationState.Translating &&
+                        !result.SupersededPendingOperations.ContainsKey(candidate.CandidateId))
                         continue;
                     if (!string.IsNullOrEmpty(candidate.SourceTextHashAtTranslation) &&
                         !string.Equals(candidate.SourceTextHashAtTranslation, candidate.SourceTextHash, StringComparison.Ordinal))
@@ -713,7 +771,7 @@ namespace AutoTranslator_Core.Workflow.Synchronization
                         subCompletedUnits: completed,
                         subTotalUnits: total,
                         writeRuntimeLog: false);
-                }, cancellationToken, restoredFilesAreAuthoritative);
+                }, cancellationToken, restoredFilesAreAuthoritative, result.SupersededPendingOperations.Values);
             WorkflowTaskCoordinator.Instance.ReportStage(
                 string.Empty,
                 "译文状态同步完成",
@@ -753,7 +811,7 @@ namespace AutoTranslator_Core.Workflow.Synchronization
             TranslationBackupOrigin savedOrigin = null;
             bool sameSnapshotText = restoredOrigins.TryGetValue(candidate.CandidateId, out TranslationBackupOrigin saved) &&
                 string.Equals(saved.Path, observed.RelativePath, WorkflowPath.Comparison) &&
-                string.Equals(saved.Key, observed.EntryKey, StringComparison.Ordinal) &&
+                string.Equals(TranslationFileIndexResult.CreateKey(observed.RelativePath, saved.Key), key, StringComparison.Ordinal) &&
                 string.Equals(saved.TextHash, observed.TextHash, StringComparison.Ordinal);
             if (sameSnapshotText &&
                 string.Equals(saved.SourceHash, candidate.SourceTextHash, StringComparison.Ordinal) &&
@@ -970,64 +1028,102 @@ namespace AutoTranslator_Core.Workflow.Synchronization
             return changedAfterBaseline ? TranslationOrigin.Manual : TranslationOrigin.None;
         }
 
+        internal void RecoverPendingOperations(
+            string targetLanguage, TranslationSynchronizationResult result, CancellationToken cancellationToken)
+        {
+            List<PendingFileOperationRecord> operations = _repository.GetPendingFileOperations(targetLanguage);
+            TranslationFileIndexResult index = _index.ReadPendingFiles(targetLanguage, operations, cancellationToken);
+            result.Diagnostics.AddRange(index.Diagnostics);
+            RecoverPendingOperations(operations, index, result, cancellationToken, deferFileConflicts: true);
+        }
+
         private void RecoverPendingOperations(
-            string targetLanguage,
+            IEnumerable<PendingFileOperationRecord> operations,
             TranslationFileIndexResult index,
             TranslationSynchronizationResult result,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            bool deferFileConflicts = false)
         {
-            foreach (PendingFileOperationRecord operation in _repository.GetPendingFileOperations(targetLanguage))
+            foreach (PendingFileOperationRecord operation in operations)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                string targetLanguage = operation.TargetLanguage;
                 string key = TranslationFileIndexResult.CreateKey(operation.RelativePath, operation.EntryKey);
+                RuntimeTranslationRefreshScope refreshScope =
+                    string.Equals(Path.GetExtension(operation.RelativePath), ".json", StringComparison.OrdinalIgnoreCase)
+                        ? RuntimeTranslationRefreshScope.Dll
+                        : RuntimeTranslationRefreshScope.Xml;
                 try
                 {
-                    if (operation.OperationKind == 1)
+                    if (operation.HasNewerOperation)
                     {
-                        CandidateRecord candidate = _repository.GetCandidate(
-                            operation.CandidateId, targetLanguage);
-                        if (candidate == null)
+                        _repository.AbandonPendingFileOperation(
+                            operation.OperationId, "Superseded by a newer file operation.");
+                        result.RecoveredPendingOperations++;
+                        continue;
+                    }
+                    if (index.FailedRelativePaths.Contains(operation.RelativePath))
+                        throw new IOException("无法读取译文文件，保留待恢复记录：" + operation.RelativePath);
+                    CandidateRecord candidate = _repository.GetCandidate(operation.CandidateId, targetLanguage);
+                    index.Entries.TryGetValue(key, out ObservedTranslationEntry observed);
+                    if (candidate == null)
+                    {
+                        _repository.AbandonPendingFileOperation(
+                            operation.OperationId, "Candidate no longer exists.");
+                        result.RecoveredPendingOperations++;
+                        continue;
+                    }
+                    bool sourceIsCurrent = candidate.IsPresent &&
+                        string.Equals(operation.SourceTextHash, candidate.SourceTextHash, StringComparison.Ordinal);
+                    bool hasDesiredValue = observed != null &&
+                        string.Equals(observed.TextHash, operation.DesiredHash, StringComparison.Ordinal);
+                    bool hasRecordedValue = observed != null &&
+                        string.Equals(observed.TextHash, candidate.TranslationHash, StringComparison.Ordinal) &&
+                        WorkflowPath.Comparer.Equals(operation.RelativePath, candidate.TranslationFileRelativePath) &&
+                        string.Equals(key, TranslationFileIndexResult.CreateKey(operation.RelativePath, candidate.TranslationEntryKey),
+                            StringComparison.Ordinal);
+                    bool isWrite = operation.OperationKind == 1;
+                    bool canReplaceFileValue = hasRecordedValue && (!isWrite ||
+                        (sourceIsCurrent && (int)candidate.TranslationOrigin <= (int)operation.TranslationOrigin));
+                    if (observed != null && !canReplaceFileValue && !(isWrite && hasDesiredValue))
+                    {
+                        RecordRecoveryRefresh(result, refreshScope, operation.RelativePath);
+                        if (deferFileConflicts)
                         {
-                            _repository.AbandonPendingFileOperation(
-                                operation.OperationId, "Candidate no longer exists.");
-                            result.RecoveredPendingOperations++;
+                            result.HasPendingFileConflicts = true;
                             continue;
                         }
-                        if (!string.Equals(
-                                operation.SourceTextHash, candidate.SourceTextHash,
-                                StringComparison.Ordinal))
+                        index.ChangedRelativePaths.Add(operation.RelativePath);
+                        // Keep the operation recoverable until the observed file state is published.
+                        result.SupersededPendingOperations[operation.CandidateId] = operation.OperationId;
+                        result.RecoveredPendingOperations++;
+                        continue;
+                    }
+                    if (isWrite)
+                    {
+                        if (!sourceIsCurrent)
                         {
-                            if (index.Entries.TryGetValue(key, out ObservedTranslationEntry stale) &&
-                                string.Equals(stale.TextHash, operation.DesiredHash, StringComparison.Ordinal))
+                            if (observed != null)
                             {
                                 _outputStore.Delete(candidate, targetLanguage, new TranslationWriteTarget
                                 {
                                     RelativePath = operation.RelativePath,
                                     EntryKey = operation.EntryKey
                                 });
+                                RecordRecoveryRefresh(result, refreshScope, operation.RelativePath);
                                 index.Entries.Remove(key);
                             }
                             _repository.ClearTranslation(operation.CandidateId, targetLanguage);
                             _repository.AbandonPendingFileOperation(
                                 operation.OperationId,
-                                "Pending write was abandoned because the source text changed.");
+                                "Pending write was abandoned because the source text changed or was removed.");
                             result.Diagnostics.Add(
                                 "Pending operation " + operation.OperationId.ToString("N") +
                                 " was abandoned after the source text changed.");
                             result.RecoveredPendingOperations++;
                             continue;
                         }
-                        if (index.Entries.TryGetValue(key, out ObservedTranslationEntry observed) &&
-                            !string.Equals(observed.TextHash, operation.DesiredHash, StringComparison.Ordinal))
-                        {
-                            _repository.ClearTranslation(operation.CandidateId, targetLanguage);
-                            _repository.AbandonPendingFileOperation(
-                                operation.OperationId,
-                                "Pending write was superseded by a different file value.");
-                            result.RecoveredPendingOperations++;
-                            continue;
-                        }
-                        if (observed == null)
+                        if (!hasDesiredValue)
                         {
                             TranslationWriteTarget writeTarget = new TranslationWriteTarget
                             {
@@ -1047,6 +1143,7 @@ namespace AutoTranslator_Core.Workflow.Synchronization
                             };
                             index.Entries[key] = observed;
                         }
+                        RecordRecoveryRefresh(result, refreshScope, operation.RelativePath);
                         _repository.CompletePendingTranslation(
                             operation.OperationId, operation.CandidateId, targetLanguage,
                             operation.DesiredText, operation.TranslationOrigin,
@@ -1055,14 +1152,13 @@ namespace AutoTranslator_Core.Workflow.Synchronization
                             operation.AiProvider, operation.AiModel,
                             operation.AiPromptVersion, operation.AiRunId,
                             operation.AiBatchIndex);
+                        result.RecoveredTranslationIds.Add(operation.CandidateId);
                         result.RecoveredPendingOperations++;
                     }
                     else if (operation.OperationKind == 2)
                     {
-                        if (index.Entries.ContainsKey(key))
+                        if (observed != null)
                         {
-                            CandidateRecord candidate = _repository.GetCandidate(operation.CandidateId, targetLanguage);
-                            if (candidate == null) throw new InvalidDataException("Pending deletion candidate is missing.");
                             _outputStore.Delete(candidate, targetLanguage, new TranslationWriteTarget
                             {
                                 RelativePath = operation.RelativePath,
@@ -1070,6 +1166,7 @@ namespace AutoTranslator_Core.Workflow.Synchronization
                             });
                             index.Entries.Remove(key);
                         }
+                        RecordRecoveryRefresh(result, refreshScope, operation.RelativePath);
                         _repository.CompletePendingDeletion(
                             operation.OperationId, operation.CandidateId, targetLanguage);
                         result.RecoveredPendingOperations++;
@@ -1082,6 +1179,14 @@ namespace AutoTranslator_Core.Workflow.Synchronization
                     result.FailedPendingOperations++;
                 }
             }
+        }
+
+        private void RecordRecoveryRefresh(
+            TranslationSynchronizationResult result, RuntimeTranslationRefreshScope scope, string relativePath)
+        {
+            result.RecoveryRefreshScope |= scope;
+            if (scope == RuntimeTranslationRefreshScope.Xml)
+                result.RecoveredXmlPaths.Add(Path.Combine(_index.PackRoot, relativePath));
         }
     }
 }
