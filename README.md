@@ -57,3 +57,7 @@
 🚨 注意中的注意 🚨
 本模組代碼全部由 AI 編寫，我只負責出一張嘴 + 無情測試員！
 V4.4 版本已達成代碼開源與多國語言目標！有任何問題可以反饋給我！
+
+## 本機編譯與打包
+
+倉庫根目錄下的 `app_294100/` 用於存放本機 RimWorld 遊戲檔案，整個目錄由 Git 忽略。目前包含 1.6 的 Windows、Linux、macOS 遊戲檔案，以及 1.5 的 Windows 編譯參考組件。各版本的路徑和編譯參數見[項目結構](PROJECT_STRUCTURE.md#local-rimworld-files-for-building-and-packaging)。

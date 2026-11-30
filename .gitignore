@@ -11,6 +11,9 @@
 *.sln.docstates
 *.env
 
+# Local RimWorld game files used for building and packaging.
+/app_294100/
+
 # User-specific files (MonoDevelop/Xamarin Studio)
 *.userprefs
 
