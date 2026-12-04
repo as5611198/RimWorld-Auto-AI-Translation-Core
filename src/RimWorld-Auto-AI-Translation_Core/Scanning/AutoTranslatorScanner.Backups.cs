@@ -82,7 +82,7 @@ namespace AutoTranslator_Core
                         if (existing != null)
                         {
                             meta = existing;
-                            if (!string.IsNullOrEmpty(meta.OriginalRecordId)) hasCloudIdentity = true;
+                            hasCloudIdentity = meta.DownloadedAtUtc.HasValue || !string.IsNullOrEmpty(meta.OriginalRecordId);
                         }
                     }
                     catch { }

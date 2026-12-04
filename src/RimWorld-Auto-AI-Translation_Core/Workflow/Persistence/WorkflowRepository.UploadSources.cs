@@ -19,13 +19,15 @@ namespace AutoTranslator_Core.Workflow.Persistence
                     INNER JOIN TranslationResults t ON t.candidate_id=c.candidate_id
                     WHERE m.package_id=@package COLLATE NOCASE AND t.target_language=@language
                     AND c.is_present=1 AND c.mod_version_fingerprint=m.version_fingerprint
-                    AND c.source_domain=@xml AND t.translation_state=@translated
+                    AND c.source_domain=@xml AND c.xml_analyzer_version=@xml_version
+                    AND t.translation_state=@translated
                     AND t.source_text_hash_at_translation=c.source_text_hash
                     AND length(trim(t.translation_text))>0;";
                 Add(command, "@package", packageId ?? string.Empty);
                 Add(command, "@language", targetLanguage ?? string.Empty);
                 Add(command, "@translated", (int)CandidateTranslationState.Translated);
                 Add(command, "@xml", (int)CandidateSourceDomain.Xml);
+                Add(command, "@xml_version", WorkflowIdentity.XmlAnalyzerVersion);
                 using (DbDataReader reader = command.ExecuteReader())
                     while (reader.Read())
                         rows.Add(new UploadTranslationSourceRecord

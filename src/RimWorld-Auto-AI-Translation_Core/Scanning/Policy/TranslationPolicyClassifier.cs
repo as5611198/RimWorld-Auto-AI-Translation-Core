@@ -31,12 +31,17 @@ namespace AutoTranslator_Core.TranslationPolicy
             "settingsTooltip", "rulesStrings", "thoughtStageDescriptions"
         };
 
+        private static readonly HashSet<string> DefReferenceFields = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "hediffName", "hediffDef", "addsHediff", "spawnThingOnRemoved"
+        };
+
         private static readonly HashSet<string> DeniedFields = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
             "alienRace", "texPath", "graphicPath", "soundDef", "effecter", "iconPath", "shader",
             "soundCast", "soundCastTail", "soundInteract", "soundHitPawn", "soundMiss", "soundMeleeHit",
             "soundMeleeMiss", "soundAmbience", "linkSound", "fleckDef", "thingDef", "itemDef",
-            "pawnKindDef", "hediffDef", "recipeDef", "researchProjectDef", "terrainDef", "traitDef",
+            "pawnKindDef", "recipeDef", "researchProjectDef", "terrainDef", "traitDef",
             "skillDef", "damageDef", "weaponDef", "apparelDef", "projectileDef", "defName", "debugLabel", "dollName",
             "dollPartName", "methodName", "class", "worker", "eyeTexPath", "browTexPath", "lidTexPath",
             "lashTexPath", "mouthTexPath", "noseTexPath", "earTexPath", "hairTexPath", "headTexPath",
@@ -135,7 +140,8 @@ namespace AutoTranslator_Core.TranslationPolicy
                 return Result(candidateId, TranslationPolicyDecision.HardDeny, "protected_def_type");
             }
 
-            if (candidate.Bucket == TranslationPolicyBucket.DefInjected && IsDeniedField(field))
+            if (candidate.Bucket == TranslationPolicyBucket.DefInjected &&
+                (IsDeniedField(field) || IsDefReferencePath(path)))
             {
                 return Result(candidateId, TranslationPolicyDecision.HardDeny, "denied_field");
             }
@@ -264,9 +270,24 @@ namespace AutoTranslator_Core.TranslationPolicy
             };
         }
 
+        internal static bool IsDefReferenceField(string field) => DefReferenceFields.Contains(field);
+
+        internal static bool IsDefReferencePath(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return false;
+            // The first segment names the Def. The remaining segments name fields or list items.
+            foreach (string segment in path.Split('.').Skip(1))
+            {
+                int index = segment.IndexOf('[');
+                string field = index < 0 ? segment : segment.Substring(0, index);
+                if (IsDefReferenceField(field)) return true;
+            }
+            return false;
+        }
+
         private static bool IsDeniedField(string field)
         {
-            if (DeniedFields.Contains(field)) return true;
+            if (DeniedFields.Contains(field) || IsDefReferenceField(field)) return true;
 
             string lower = field.ToLowerInvariant();
             return lower.EndsWith("defname", StringComparison.Ordinal) ||

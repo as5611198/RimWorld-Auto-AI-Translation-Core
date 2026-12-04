@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Xml;
 using Verse;
 
@@ -18,6 +19,9 @@ namespace AutoTranslator_Core
             new Dictionary<string, ModPathIndexCacheEntry>(StringComparer.OrdinalIgnoreCase);
         private static readonly Dictionary<string, LanguageFolderResolveCacheEntry> LanguageFolderResolveCache =
             new Dictionary<string, LanguageFolderResolveCacheEntry>(StringComparer.OrdinalIgnoreCase);
+        private static int _translationFilesRevision;
+
+        internal static int TranslationFilesRevision => Volatile.Read(ref _translationFilesRevision);
 
         private class XmlParseCacheEntry
         {
@@ -183,6 +187,7 @@ namespace AutoTranslator_Core
         public static void NotifyTranslationFileChanged(string filePath)
         {
             if (string.IsNullOrEmpty(filePath)) return;
+            Interlocked.Increment(ref _translationFilesRevision);
             NotifyEarlyStartupInputsChanged();
 
             InvalidateXmlFileCache(filePath);
@@ -194,6 +199,7 @@ namespace AutoTranslator_Core
 
         public static void NotifyTranslationFilesChanged(string rootPath)
         {
+            Interlocked.Increment(ref _translationFilesRevision);
             NotifyEarlyStartupInputsChanged();
             if (string.IsNullOrEmpty(rootPath))
             {
@@ -427,9 +433,13 @@ namespace AutoTranslator_Core
                 normalizedRoot,
                 contentRoots,
                 includeForcedPaths);
-            List<string> translationPatchLangPaths = effectiveLangPaths.ToList();
-            AddLanguageRootsFrom(normalizedRoot, normalizedRoot, translationPatchLangPaths, true);
-            translationPatchLangPaths = translationPatchLangPaths.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            var discoveredLangPaths = new List<string>();
+            AddLanguageRootsFrom(normalizedRoot, normalizedRoot, discoveredLangPaths, true);
+            List<string> inactiveContentRoots = GetInactiveManifestContentRoots(normalizedRoot, contentRoots);
+            // Translation patches may use custom folders, but a different version's Languages is not a fallback.
+            List<string> translationPatchLangPaths = effectiveLangPaths.Concat(discoveredLangPaths.Where(path =>
+                    IsInEligibleContentBranch(normalizedRoot, path, contentRoots, inactiveContentRoots)))
+                .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
 
             ModPathIndexCacheEntry entry = new ModPathIndexCacheEntry
             {

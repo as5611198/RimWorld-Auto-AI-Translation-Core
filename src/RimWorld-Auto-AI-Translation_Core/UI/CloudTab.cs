@@ -2,6 +2,7 @@ using RimWorld;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading.Tasks;
 using UnityEngine;
 using Verse;
 using static AutoTranslator_Core.DeleteTranslationWindow;
@@ -17,6 +18,13 @@ namespace AutoTranslator_Core
         // 這個常數定義 雲端RowHeight 的固定值。
         // EN: This constant defines the fixed value for cloud row height.
         private const float CloudRowHeight = 40f;
+
+        private string _cloudDownloadedLanguage;
+        private HashSet<string> _cloudDownloadedPackages = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        private Task<HashSet<string>> _cloudDownloadScan;
+        private string _cloudDownloadScanLanguage;
+        private int _cloudDownloadScanRevision;
+        private int _cloudDownloadScanModVersion;
 
         // 這個方法負責繪製 雲端分頁 介面。
         // EN: This method draws cloud tab.
@@ -87,6 +95,7 @@ namespace AutoTranslator_Core
             l.Gap(10f);
 
             Dictionary<string, List<CloudModRecord>> cloudLookup = BuildCloudLookup(targetLangFolder);
+            UpdateCloudDownloadStatus(targetLangFolder);
 
             if (AutoTranslatorSettings.CloudShowMineOnly)
             {
@@ -142,6 +151,56 @@ namespace AutoTranslator_Core
 
                 DrawCloudModRow(localMods[i], rowRect, cloudLookup, targetLangFolder, targetLanguage);
             }
+        }
+
+        private void UpdateCloudDownloadStatus(string targetLangFolder)
+        {
+            // Keep the last completed snapshot while a download, deletion or restore is writing files.
+            if (AutoTranslatorSettings.IsRunning) return;
+
+            int revision = AutoTranslatorScanner.TranslationFilesRevision;
+            int modVersion = ValidModsCacheVersion;
+            bool matchesScan = string.Equals(_cloudDownloadScanLanguage, targetLangFolder, StringComparison.Ordinal) &&
+                _cloudDownloadScanRevision == revision && _cloudDownloadScanModVersion == modVersion;
+            if (_cloudDownloadScan != null)
+            {
+                if (!_cloudDownloadScan.IsCompleted) return;
+                try
+                {
+                    HashSet<string> packages = _cloudDownloadScan.GetAwaiter().GetResult();
+                    if (matchesScan)
+                    {
+                        _cloudDownloadedLanguage = targetLangFolder;
+                        _cloudDownloadedPackages = packages;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Log.Warning("[AutoTranslationCore] Could not read local cloud download status: " + ex.Message);
+                }
+                _cloudDownloadScan = null;
+            }
+            if (matchesScan) return;
+
+            string[] packageIds = GetValidModsCached()
+                .Where(mod => mod != null && mod.Active && !string.IsNullOrWhiteSpace(mod.PackageId))
+                .Select(mod => mod.PackageId)
+                .ToArray();
+            _cloudDownloadScanLanguage = targetLangFolder;
+            _cloudDownloadScanRevision = revision;
+            _cloudDownloadScanModVersion = modVersion;
+            _cloudDownloadScan = Task.Run(() =>
+            {
+                var packageKeys = new HashSet<string>(packageIds.Select(TranslationLoadOrderPolicy.NormalizePackageId),
+                    StringComparer.OrdinalIgnoreCase);
+                List<LocalCloudDownload> downloads = AutoTranslatorScanner.FindLocalCloudDownloads(
+                    null, targetLangFolder, packageKeys);
+                packageKeys.IntersectWith(downloads.Select(
+                    download => TranslationLoadOrderPolicy.NormalizePackageId(download.PackageId)));
+                return new HashSet<string>(packageIds.Where(
+                    id => packageKeys.Contains(TranslationLoadOrderPolicy.NormalizePackageId(id))),
+                    StringComparer.OrdinalIgnoreCase);
+            });
         }
 
         // 這個方法負責取得 雲端Display模組 資料。

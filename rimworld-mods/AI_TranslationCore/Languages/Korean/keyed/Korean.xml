@@ -401,7 +401,7 @@
   <ATC_Cloud_Status_UpdateAvailable>🟢 업데이트 발견됨</ATC_Cloud_Status_UpdateAvailable>
   <ATC_Cloud_Status_Outdated>🟡 버전 불일치 의심됨</ATC_Cloud_Status_Outdated>
   <ATC_Cloud_Status_NoCloud>🔘 클라우드에 자료 없음</ATC_Cloud_Status_NoCloud>
-  <ATC_Cloud_Status_Latest>🔵 최신 사양 일치</ATC_Cloud_Status_Latest>
+  <ATC_Cloud_Status_Downloaded>다운로드 완료</ATC_Cloud_Status_Downloaded>
   <ATC_Cloud_Btn_Download>원클릭 에어드랍</ATC_Cloud_Btn_Download>
   <ATC_Cloud_Btn_Upload>⬆️ 번역 기여하기</ATC_Cloud_Btn_Upload>
   <ATC_Cloud_Btn_Uploading>⏳ 파일 암호화 전송 중...</ATC_Cloud_Btn_Uploading>

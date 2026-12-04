@@ -10,7 +10,7 @@ namespace AutoTranslator_Core.Workflow
     {
         public const string CandidateIdentitySchemaVersion = "atc-candidate-v1";
         // Small rule updates use decimal revisions within the released xml-3 series.
-        public const string XmlAnalyzerVersion = "xml-3.04";
+        public const string XmlAnalyzerVersion = "xml-3.05";
         public const string OfficialKeyedReason = "official_declared_localization_key";
         internal const string SourceAlreadyTargetLanguageReason = "source_already_target_language";
 #if RIMWORLD_1_7

@@ -1,4 +1,5 @@
 using Newtonsoft.Json;
+using AutoTranslator_Core.TranslationPolicy;
 using RimWorld;
 using System;
 using System.Collections.Generic;
@@ -252,6 +253,8 @@ namespace AutoTranslator_Core
                 {
                     childPath = $"{currentPath}.{child.Name}";
                 }
+
+                if (TranslationPolicyClassifier.IsDefReferencePath(childPath)) continue;
 
                 bool isPureText = false;
                 if (child.ChildNodes.Count == 1)

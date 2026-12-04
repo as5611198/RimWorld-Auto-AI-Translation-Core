@@ -165,7 +165,7 @@ namespace AutoTranslator_Core
                     continue;
                 }
 
-                RepairLanguageDataFile(file, sourceDict, summary);
+                RepairLanguageDataFile(file, sourceDict, Path.GetDirectoryName(keyedDir), packageId, summary);
             }
         }
 
@@ -192,7 +192,7 @@ namespace AutoTranslator_Core
                     continue;
                 }
 
-                RepairLanguageDataFile(file, sourceDict, summary);
+                RepairLanguageDataFile(file, sourceDict, Path.GetDirectoryName(defInjectedDir), packageId, summary);
             }
         }
 
@@ -205,7 +205,15 @@ namespace AutoTranslator_Core
 
         // 這個方法負責處理 Repair語言資料File 相關流程。
         // EN: This method handles repair language data file.
-        private static void RepairLanguageDataFile(string file, Dictionary<string, string> sourceDict, RepairSummary summary)
+        private static void RepairLanguageDataFile(string file, Dictionary<string, string> sourceDict,
+            string languageRoot, string packageId, RepairSummary summary)
+        {
+            lock (TranslationXmlAtomicFileStore.GetFileLock(file))
+                RepairLanguageDataFileLocked(file, sourceDict, languageRoot, packageId, summary);
+        }
+
+        private static void RepairLanguageDataFileLocked(string file, Dictionary<string, string> sourceDict,
+            string languageRoot, string packageId, RepairSummary summary)
         {
             XmlDocument doc = new XmlDocument();
             try
@@ -219,26 +227,31 @@ namespace AutoTranslator_Core
 
             if (doc.DocumentElement == null || doc.DocumentElement.Name != "LanguageData") return;
 
-            bool fileChanged = false;
+            var repaired = new List<(string Key, string Before, string After)>();
 
             foreach (XmlNode node in doc.DocumentElement.ChildNodes)
             {
                 if (node.NodeType != XmlNodeType.Element) continue;
                 if (!sourceDict.TryGetValue(node.Name, out string original)) continue;
 
-                string repaired = RepairValue(node.InnerText, original, summary);
-                if (repaired != node.InnerText)
-                {
-                    node.InnerText = repaired;
-                    summary.EntriesFixed++;
-                    fileChanged = true;
-                }
+                string before = node.InnerText;
+                string after = RepairValue(before, original, summary);
+                if (after == before) continue;
+                repaired.Add((node.Name,
+                    TranslationXmlDictionaryParser.NormalizeDefInjectedValue(before),
+                    TranslationXmlDictionaryParser.NormalizeDefInjectedValue(after)));
+                node.InnerText = after;
             }
 
-            if (fileChanged)
+            if (repaired.Count == 0) return;
+            TranslationXmlAtomicFileStore.Save(file, stream => doc.Save(stream));
+            AutoTranslatorScanner.NotifyTranslationFileChanged(file);
+            summary.EntriesFixed += repaired.Count;
+            summary.FilesTouched++;
+            try { AutoTranslatorScanner.PreserveCloudOriginsAfterRepair(languageRoot, packageId, file, repaired); }
+            catch (Exception ex)
             {
-                doc.Save(file);
-                summary.FilesTouched++;
+                Log.Warning($"[AutoTranslationCore] Could not update translation provenance for {file}: {ex.Message}");
             }
         }
 

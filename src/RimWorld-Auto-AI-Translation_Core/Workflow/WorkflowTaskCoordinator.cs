@@ -430,6 +430,8 @@ namespace AutoTranslator_Core.Workflow
                     return AutoTranslatorMod.WfText("云端译文下载与同步", "Cloud translation download and synchronization");
                 case WorkflowTaskKind.CloudUpload:
                     return AutoTranslatorMod.WfText("云端译文上传", "Cloud translation upload");
+                case WorkflowTaskKind.LocalCloudTranslationDelete:
+                    return AutoTranslatorMod.WfText("删除本地云端译文", "Delete local cloud translations");
                 case WorkflowTaskKind.ManualTranslationEdit:
                     return AutoTranslatorMod.WfText("手动译文编辑", "Manual translation edit");
                 case WorkflowTaskKind.ClassificationEdit:

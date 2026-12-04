@@ -206,42 +206,34 @@ namespace AutoTranslator_Core
                 TryDeleteCloudTempFile(downloadedZipPath);
 
                 cancellationToken.ThrowIfCancellationRequested();
-                if (resolvedRecord != null)
-                {
-                    var meta = new LocalModMeta
-                    {
-                        OriginalRecordId = resolvedRecord.RecordId,
-                        TargetModVersion = resolvedRecord.TargetModVersion ?? "Unknown",
-                        TranslationDate = resolvedRecord.TranslationDate,
-                        IsSmartMerged = resolvedRecord.IsSmartMerged,
-                        MergedAiCount = resolvedRecord.MergedAiCount
-                    };
-                    string cleanPackageId = packageId.Replace(".", "_").ToLower();
-                    string metaPath = System.IO.Path.Combine(extractRoot, $"{cleanPackageId}_ATC_Meta.json");
-                    System.IO.File.WriteAllText(metaPath, JsonConvert.SerializeObject(meta, Newtonsoft.Json.Formatting.Indented));
-                }
-
-                cancellationToken.ThrowIfCancellationRequested();
                 AutoTranslatorScanner.NotifyTranslationFilesChanged(extractRoot);
                 AutoTranslatorScanner.NotifyTranslationFilesChanged(workspaceDir);
 
                 if (requestMemoryDrop)
-                {
                     TranslationFileRepairService.RepairPackage(packageId, targetLangFolder, requestMemoryDrop: false);
-                    AutoTranslatorScanner.RequestMemoryDrop();
-                }
+                string recordId = resolvedRecord?.RecordId ?? string.Empty;
                 AutoTranslatorScanner.MarkCloudDownloadedTranslations(
-                    extractRoot,
-                    packageId,
-                    targetLangFolder,
-                    targetRecord != null ? targetRecord.RecordId : string.Empty,
-                    extractedLanguageFiles);
+                    extractRoot, packageId, targetLangFolder, recordId, extractedLanguageFiles);
                 AutoTranslatorScanner.MarkCloudDownloadedTranslations(
-                    workspaceDir,
-                    packageId,
-                    targetLangFolder,
-                    targetRecord != null ? targetRecord.RecordId : string.Empty,
-                    extractedWorkspaceFiles);
+                    workspaceDir, packageId, targetLangFolder, recordId, extractedWorkspaceFiles);
+
+                var meta = new LocalModMeta
+                {
+                    PackageId = packageId,
+                    ModName = resolvedRecord?.ModName ?? clearTarget?.ModName ?? targetMod?.Name,
+                    DownloadedAtUtc = DateTime.UtcNow,
+                    OriginalRecordId = recordId,
+                    TargetModVersion = resolvedRecord?.TargetModVersion ?? "Unknown",
+                    TranslationDate = resolvedRecord?.TranslationDate ?? DateTime.MinValue,
+                    IsSmartMerged = resolvedRecord?.IsSmartMerged ?? false,
+                    MergedAiCount = resolvedRecord?.MergedAiCount ?? 0
+                };
+                string cleanPackageId = TranslationLoadOrderPolicy.NormalizePackageId(packageId);
+                string metaPath = Path.Combine(extractRoot, $"{cleanPackageId}_ATC_Meta.json");
+                byte[] metadata = System.Text.Encoding.UTF8.GetBytes(
+                    JsonConvert.SerializeObject(meta, Newtonsoft.Json.Formatting.Indented));
+                TranslationXmlAtomicFileStore.Save(metaPath, stream => stream.Write(metadata, 0, metadata.Length));
+                if (requestMemoryDrop) AutoTranslatorScanner.RequestMemoryDrop();
                 return true;
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

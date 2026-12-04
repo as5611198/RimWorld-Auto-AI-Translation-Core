@@ -32,19 +32,19 @@ namespace AutoTranslator_Core
                 return false;
             }
 
-            if (HasProtectedTokenMismatch(sanitized, sourceText))
+            if (TryDescribeTokenMismatch(sanitized, sourceText, ProtectedTokenRegex, 0, out string tokenDetail))
             {
                 AddValidationStat(s => s.ProtectedTokenMismatchFallback++);
                 failureReason = TranslationValidationReasons.ProtectedTokenMismatch;
-                failureDetail = "A protected token was changed or lost.";
+                failureDetail = tokenDetail;
                 return false;
             }
 
-            if (HasFormatArgumentMismatch(sanitized, sourceText))
+            if (TryDescribeTokenMismatch(sanitized, sourceText, FormatArgumentRegex, 1, out string formatDetail))
             {
                 AddValidationStat(s => s.ProtectedTokenMismatchFallback++);
                 failureReason = TranslationValidationReasons.FormatArgumentMismatch;
-                failureDetail = "A format argument such as {0} was changed or lost.";
+                failureDetail = formatDetail;
                 return false;
             }
 

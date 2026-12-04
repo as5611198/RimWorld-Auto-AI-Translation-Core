@@ -93,8 +93,8 @@ namespace AutoTranslator_Core.Workflow.Output
         {
             CandidateRecord candidate = _repository.GetCandidate(candidateId, targetLanguage);
             if (candidate == null) throw new InvalidOperationException("Translation candidate was not found: " + candidateId);
-            if (!candidate.IsPresent)
-                throw new InvalidOperationException("Translation candidate is no longer present in the current mod version: " + candidateId);
+            if (!candidate.IsPresent || !candidate.HasCurrentAnalyzerVersion)
+                throw new InvalidOperationException("Analysis for this translation entry is out of date: " + candidateId);
             return candidate;
         }
     }

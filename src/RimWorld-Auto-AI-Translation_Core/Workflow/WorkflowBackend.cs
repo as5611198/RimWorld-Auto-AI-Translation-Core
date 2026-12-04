@@ -238,8 +238,8 @@ namespace AutoTranslator_Core.Workflow
                     string targetLanguage = WorkflowRuntimeSettings.GetTargetLanguageFolder();
                     List<CandidateRecord> scopedCandidates = requested
                         .Select(candidateId => _repository.GetCandidate(candidateId, targetLanguage))
-                        .Where(candidate => candidate != null && string.Equals(
-                            candidate.ModIdentity, modIdentity, StringComparison.Ordinal))
+                        .Where(candidate => candidate != null && candidate.IsPresent && candidate.HasCurrentAnalyzerVersion &&
+                            string.Equals(candidate.ModIdentity, modIdentity, StringComparison.Ordinal))
                         .Where(candidate => WorkflowRuntimeSettings.DllWorkflowApplicable ||
                             candidate.SourceDomain != CandidateSourceDomain.Dll)
                         .ToList();
@@ -490,6 +490,47 @@ namespace AutoTranslator_Core.Workflow
         {
             EnsureDatabaseInitialized();
             return _repository.GetExpiredDataSummary();
+        }
+
+        internal Task<LocalCloudDeleteResult> DeleteLocalCloudDownloadsAsync(IList<LocalCloudDownload> downloads)
+        {
+            string activeLanguage = WorkflowRuntimeSettings.GetTargetLanguageFolder();
+            return RunExclusiveAsync(
+                WorkflowTaskKind.LocalCloudTranslationDelete,
+                "Delete local cloud translations",
+                async token =>
+                {
+                    LocalCloudDeleteResult result = await Task.Run(() =>
+                        AutoTranslatorScanner.DeleteLocalCloudDownloads(downloads, activeLanguage, token), token);
+                    try
+                    {
+                        // Reconcile files already changed even when the remaining deletions were cancelled.
+                        foreach (var language in result.DeletedEntriesByLanguage)
+                        {
+                            try
+                            {
+                                _synchronizer.Synchronize(CancellationToken.None, language.Key,
+                                    deletedCloudEntries: language.Value);
+                            }
+                            catch (Exception ex)
+                            {
+                                string message = AutoTranslatorMod.WfText(
+                                    "译文文件已删除，但状态同步失败。", "Translation files were deleted, but synchronization failed.") +
+                                    " " + language.Key + " · " + ex.Message;
+                                result.Errors.Add(message);
+                                AutoTranslatorSettings.AddErrorLog(message);
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        foreach (var package in result.RuntimeClearKeys)
+                            AutoTranslatorScanner.RequestMemoryDropForPackage(package.Key, package.Value);
+                    }
+                    token.ThrowIfCancellationRequested();
+                    return result;
+                },
+                CancellationToken.None);
         }
 
         public Task<ExpiredWorkflowDataSummary> RunExpiredDataCleanupAsync(

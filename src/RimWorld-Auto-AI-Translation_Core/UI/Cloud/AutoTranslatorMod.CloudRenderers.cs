@@ -75,6 +75,7 @@ namespace AutoTranslator_Core
                 if (WorkflowUiStyle.Button(new Rect(headerRow.xMax - refreshWidth, headerRow.y, refreshWidth, headerRow.height),
                         refreshLabel, WorkflowButtonStyle.Quiet))
                 {
+                    _cloudDownloadScanLanguage = null;
                     StartCloudRegistryFetch();
                 }
             }
@@ -93,7 +94,8 @@ namespace AutoTranslator_Core
                 ? WfText("下载方式  ▴", "Download options  ▴")
                 : WfText("下载方式  ▾", "Download options  ▾");
             string exclusionsLabel = WfText("下载排除", "Download exclusions");
-            Rect[] downloadButtons = GetCloudActionRects(l, bestLabel, optionsLabel, exclusionsLabel);
+            string localDownloadsLabel = WfText("本地云翻译管理", "Manage local downloads");
+            Rect[] downloadButtons = GetCloudActionRects(l, bestLabel, optionsLabel, exclusionsLabel, localDownloadsLabel);
             bool canDownload = !AutoTranslatorSettings.IsFetchingCloud && !AutoTranslatorSettings.IsRunning;
             if (WorkflowUiStyle.Button(downloadButtons[0], bestLabel, WorkflowButtonStyle.Primary, canDownload))
                 ExecuteBatchDownload("Best");
@@ -105,6 +107,8 @@ namespace AutoTranslator_Core
                 AutoTranslatorSettings.CloudDownloadOptionsExpanded = !AutoTranslatorSettings.CloudDownloadOptionsExpanded;
             if (WorkflowUiStyle.Button(downloadButtons[2], exclusionsLabel))
                 Find.WindowStack.Add(new Window_ModBlacklists(cloudDownloadOnly: true));
+            if (WorkflowUiStyle.Button(downloadButtons[3], localDownloadsLabel, WorkflowButtonStyle.Quiet))
+                Find.WindowStack.Add(new Window_LocalCloudTranslations(GetLangLabel));
 
             if (AutoTranslatorSettings.CloudDownloadOptionsExpanded)
             {
@@ -541,7 +545,7 @@ namespace AutoTranslator_Core
                 }
                 else
                 {
-                    statusText = "ATC_Cloud_Status_Latest".Translate();
+                    statusText = "🔵 " + "ATC_Type_AI".Translate();
                     statusColor = new Color(0.4f, 0.8f, 1f);
                     canDownload = true;
                 }
@@ -700,9 +704,20 @@ namespace AutoTranslator_Core
                     TooltipHandler.TipRegion(nameRect, mod.Name);
                 }
 
-                Text.Font = GameFont.Tiny;
+                if (statusRect.width > 0f && _cloudDownloadedLanguage == targetLangFolder &&
+                    _cloudDownloadedPackages.Contains(mod.PackageId))
+                {
+                    string downloadedLabel = "✓ " + "ATC_Cloud_Status_Downloaded".Translate();
+                    float labelWidth = Mathf.Min(statusRect.width,
+                        WorkflowUiStyle.ButtonWidth(downloadedLabel, GameFont.Tiny) - 16f);
+                    GUI.color = WorkflowUiStyle.GoodText;
+                    WorkflowUiStyle.SingleLineLabel(new Rect(statusRect.x, statusRect.y, labelWidth, statusRect.height),
+                        downloadedLabel, GameFont.Tiny);
+                    statusRect.xMin += labelWidth;
+                }
+
                 GUI.color = statusColor;
-                Widgets.Label(statusRect, statusText);
+                WorkflowUiStyle.SingleLineLabel(statusRect, statusText, GameFont.Tiny);
                 GUI.color = Color.white;
         }
 

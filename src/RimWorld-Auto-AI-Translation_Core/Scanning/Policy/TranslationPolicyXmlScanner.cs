@@ -533,6 +533,7 @@ namespace AutoTranslator_Core.TranslationPolicy
             string path, string fieldName, string parentName, string parentPath,
             string text, bool isListItem)
         {
+            if (TranslationPolicyClassifier.IsDefReferencePath(path)) return false;
             return IsV3DefLeafCandidate(path, fieldName, parentName, parentPath, text, isListItem) ||
                    (!V3IsProtectedDefPath(path) &&
                     TranslationPolicyClassifier.IsUnknownNaturalLanguageCandidate(fieldName, path, text));
@@ -807,7 +808,7 @@ namespace AutoTranslator_Core.TranslationPolicy
         {
             TranslationXmlDictionaryParser.ReadDefInjectedEntry(entry, (key, value) =>
             {
-                if (string.IsNullOrEmpty(value.Value)) return;
+                if (string.IsNullOrEmpty(value.Value) || TranslationPolicyClassifier.IsDefReferencePath(key)) return;
                 AddCandidate(candidates, context, TranslationPolicyBucket.DefInjected,
                     defType, key, GetTerminalFieldName(key),
                     TranslationXmlDictionaryParser.NormalizeDefInjectedValue(value.Value), GetLineNumber(value));

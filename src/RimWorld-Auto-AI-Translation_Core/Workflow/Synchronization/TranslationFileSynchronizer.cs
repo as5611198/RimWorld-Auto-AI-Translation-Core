@@ -417,7 +417,8 @@ namespace AutoTranslator_Core.Workflow.Synchronization
             string targetLanguage = null,
             bool restoredFilesAreAuthoritative = false,
             ICollection<TranslationBackupOrigin> restoredOrigins = null,
-            TranslationSynchronizationResult result = null)
+            TranslationSynchronizationResult result = null,
+            ISet<string> deletedCloudEntries = null)
         {
             Stopwatch stopwatch = Stopwatch.StartNew();
             if (string.IsNullOrWhiteSpace(targetLanguage))
@@ -433,6 +434,9 @@ namespace AutoTranslator_Core.Workflow.Synchronization
             List<PendingFileOperationRecord> pendingOperations = _repository.GetPendingFileOperations(targetLanguage);
             var pendingPaths = new HashSet<string>(
                 pendingOperations.Select(operation => operation.RelativePath), WorkflowPath.Comparer);
+            List<string> cloudDeletionPaths = deletedCloudEntries?.Select(key => key.Substring(0, key.IndexOf('\n')))
+                .Distinct(WorkflowPath.Comparer).ToList();
+            if (cloudDeletionPaths != null) pendingPaths.UnionWith(cloudDeletionPaths);
             // A restored file can have the same timestamp and length as the file
             // it replaces. Read its bytes before trusting any cached observations.
             TranslationFileIndexResult index = _index.Build(
@@ -440,6 +444,7 @@ namespace AutoTranslator_Core.Workflow.Synchronization
                 recheckPaths: pendingPaths);
             if (restoredFilesAreAuthoritative)
                 index.ChangedRelativePaths.UnionWith(_repository.GetTranslationBackupOutputPaths());
+            if (cloudDeletionPaths != null) index.ChangedRelativePaths.UnionWith(cloudDeletionPaths);
             result = result ?? new TranslationSynchronizationResult();
             result.IndexedEntries = index.Entries.Count;
             result.IndexedFiles = index.IndexedFiles;
@@ -451,7 +456,8 @@ namespace AutoTranslator_Core.Workflow.Synchronization
                 "⏳ 译文状态同步：恢复未完成的文件操作",
                 "workflow.synchronization pending-operations start");
             result.FailedPendingOperations = 0;
-            RecoverPendingOperations(pendingOperations, index, result, cancellationToken);
+            RecoverPendingOperations(pendingOperations, index, result, cancellationToken,
+                deletedCloudEntries: deletedCloudEntries);
             WorkflowTaskCoordinator.Instance.ReportStage(
                 string.Empty,
                 "读取上次同步基线",
@@ -555,6 +561,17 @@ namespace AutoTranslator_Core.Workflow.Synchronization
                         // over the files the user has just selected.
                         ReconcileRestoredTranslation(candidate, targetLanguage, target, index,
                             originByCandidate, key, mutations, result);
+                        continue;
+                    }
+                    if (candidate.TranslationOrigin == TranslationOrigin.Cloud &&
+                        deletedCloudEntries?.Contains(key) == true && !index.Entries.ContainsKey(key))
+                    {
+                        mutations.Add(new TranslationSynchronizationMutation
+                        {
+                            Kind = TranslationSynchronizationMutationKind.Clear,
+                            CandidateId = candidate.CandidateId
+                        });
+                        result.ClearedMissingEntries++;
                         continue;
                     }
                     if (string.Equals(
@@ -1042,7 +1059,8 @@ namespace AutoTranslator_Core.Workflow.Synchronization
             TranslationFileIndexResult index,
             TranslationSynchronizationResult result,
             CancellationToken cancellationToken,
-            bool deferFileConflicts = false)
+            bool deferFileConflicts = false,
+            ISet<string> deletedCloudEntries = null)
         {
             foreach (PendingFileOperationRecord operation in operations)
             {
@@ -1073,7 +1091,7 @@ namespace AutoTranslator_Core.Workflow.Synchronization
                         result.RecoveredPendingOperations++;
                         continue;
                     }
-                    bool sourceIsCurrent = candidate.IsPresent &&
+                    bool sourceIsCurrent = candidate.IsPresent && candidate.HasCurrentAnalyzerVersion &&
                         string.Equals(operation.SourceTextHash, candidate.SourceTextHash, StringComparison.Ordinal);
                     bool hasDesiredValue = observed != null &&
                         string.Equals(observed.TextHash, operation.DesiredHash, StringComparison.Ordinal);
@@ -1083,6 +1101,13 @@ namespace AutoTranslator_Core.Workflow.Synchronization
                         string.Equals(key, TranslationFileIndexResult.CreateKey(operation.RelativePath, candidate.TranslationEntryKey),
                             StringComparison.Ordinal);
                     bool isWrite = operation.OperationKind == 1;
+                    if (isWrite && operation.TranslationOrigin == TranslationOrigin.Cloud &&
+                        deletedCloudEntries?.Contains(key) == true && observed == null)
+                    {
+                        _repository.AbandonPendingFileOperation(operation.OperationId, "The cloud download was deleted locally.");
+                        result.RecoveredPendingOperations++;
+                        continue;
+                    }
                     bool canReplaceFileValue = hasRecordedValue && (!isWrite ||
                         (sourceIsCurrent && (int)candidate.TranslationOrigin <= (int)operation.TranslationOrigin));
                     if (observed != null && !canReplaceFileValue && !(isWrite && hasDesiredValue))

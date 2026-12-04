@@ -117,7 +117,7 @@ namespace AutoTranslator_Core
             public int Priority;
         }
 
-        private static bool TryGetLanguageFromFolderName(string folderName, out TargetLanguage language)
+        internal static bool TryGetLanguageFromFolderName(string folderName, out TargetLanguage language)
         {
             foreach (TargetLanguage candidate in Enum.GetValues(typeof(TargetLanguage)))
             {
@@ -937,7 +937,7 @@ namespace AutoTranslator_Core
 
             foreach (string candidate in candidates)
             {
-                if (!IsEligibleForceTranslationCandidate(
+                if (!IsInEligibleContentBranch(
                     modRoot,
                     candidate,
                     activeContentRoots,
@@ -952,7 +952,7 @@ namespace AutoTranslator_Core
             return result.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         }
 
-        private static bool IsEligibleForceTranslationCandidate(
+        private static bool IsInEligibleContentBranch(
             string modRoot,
             string candidate,
             List<string> activeContentRoots,
@@ -986,8 +986,8 @@ namespace AutoTranslator_Core
             if (!isReservedContentBranch) return true;
 
             string reservedRoot = NormalizeCachePath(Path.Combine(modRoot, topFolder));
-            return (activeContentRoots ?? new List<string>()).Any(
-                activeRoot => PathsEqual(activeRoot, reservedRoot));
+            return (activeContentRoots ?? new List<string>()).Any(activeRoot =>
+                IsSameOrAncestorPath(reservedRoot, activeRoot) && IsSameOrAncestorPath(activeRoot, normalizedCandidate));
         }
 
         private static List<string> GetInactiveManifestContentRoots(

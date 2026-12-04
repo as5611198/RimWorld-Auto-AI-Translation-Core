@@ -60,14 +60,8 @@ namespace AutoTranslator_Core
         private static WorkflowModFilter _workflowModFilter;
         private static readonly HashSet<string> _workflowSelectedModIdentities =
             new HashSet<string>(StringComparer.Ordinal);
-        private static bool _workflowSelectionGestureActive;
-        private static readonly HashSet<string> _workflowSelectionGestureVisited =
-            new HashSet<string>(StringComparer.Ordinal);
-        private const float WorkflowSelectionAutoScrollStartDistance = 4f;
-        private const float WorkflowSelectionAutoScrollFullSpeedDistance = 90f;
-        private const float WorkflowSelectionAutoScrollMinimumSpeed = 35f;
-        private const float WorkflowSelectionAutoScrollMaximumSpeed = 420f;
-        private const float WorkflowSelectionAutoScrollHorizontalTolerance = 10f;
+        private static readonly WorkflowListSelection _workflowListSelection =
+            new WorkflowListSelection(_workflowSelectedModIdentities);
         private const int WorkflowActionCount = 7;
         private const int WorkflowDryRunActionIndex = 1;
         private const int WorkflowReviewActionIndex = 2;
@@ -105,8 +99,6 @@ namespace AutoTranslator_Core
                 (_workflowLastDrawFrame < 0 || currentFrame > _workflowLastDrawFrame + 1))
                 _workflowOperationCompletionPendingRefresh = true;
             _workflowLastDrawFrame = currentFrame;
-            if (_workflowSelectionGestureActive && !Input.GetMouseButton(0))
-                EndWorkflowSelectionGesture();
             UpdateWorkflowUiReadModel();
             RevealWorkflowInspectorForNewLogs();
             float minimumHeight = viewRect.width < 540f ? 540f : 502f;
@@ -277,7 +269,7 @@ namespace AutoTranslator_Core
                     WorkflowButtonStyle.Quiet, selected.Count > 0 && !busy, GameFont.Tiny))
             {
                 _workflowSelectedModIdentities.Clear();
-                EndWorkflowSelectionGesture();
+                _workflowListSelection.StopDrag();
             }
             TooltipHandler.TipRegion(selectRect, WfText("选中当前筛选结果。", "Select all filtered mods."));
             TooltipHandler.TipRegion(invertRect, WfText("反转当前筛选结果的勾选。", "Invert selection for filtered mods."));
@@ -287,11 +279,6 @@ namespace AutoTranslator_Core
 
         private void DrawWorkflowModList(Rect rect)
         {
-            if (Event.current.rawType == EventType.MouseUp && Event.current.button == 0)
-            {
-                _workflowSelectionGestureActive = false;
-                _workflowSelectionGestureVisited.Clear();
-            }
             Widgets.DrawBoxSolid(rect, WorkflowUiStyle.Panel);
             WorkflowUiStyle.DrawBorder(rect, new Color(0.28f, 0.31f, 0.33f));
             const float headerHeight = 23f;
@@ -334,9 +321,10 @@ namespace AutoTranslator_Core
             _workflowModScroll.y = Mathf.Clamp(_workflowModScroll.y, 0f, maximumScroll);
             bool busy = WorkflowTaskCoordinator.Instance.IsBusy ||
                         AutoTranslatorSettings.LegacyPipelineIsRunning;
-            if (busy || !Application.isFocused) EndWorkflowSelectionGesture();
-            UpdateWorkflowSelectionAutoScroll(
-                outRect, mods, rowHeight, maximumScroll, busy);
+            _workflowListSelection.Update(!busy);
+            _workflowListSelection.AutoScroll(outRect, mods,
+                mod => mod == null || mod.IsProtectedSystemPackage ? null : mod.ModIdentity,
+                rowHeight, maximumScroll, ref _workflowModScroll);
             Widgets.BeginScrollView(outRect, ref _workflowModScroll, view);
             int visibleRowCount = Mathf.Max(1, Mathf.CeilToInt(outRect.height / rowHeight));
             int queryBatchSize = Mathf.Max(visibleRowCount, visibleRowCount * 3);
@@ -412,8 +400,8 @@ namespace AutoTranslator_Core
             Rect modCell = new Rect(x, row.y, widths[0], row.height);
             bool busy = WorkflowTaskCoordinator.Instance.IsBusy || AutoTranslatorSettings.LegacyPipelineIsRunning;
             Rect selectionHitRect = new Rect(modCell.x, modCell.y + 4f, 25f, 30f);
-            HandleWorkflowSelectionGesture(selectionHitRect, mod, busy);
-            DrawWorkflowSelectionMark(selectionHitRect, selected, mod.IsProtectedSystemPackage, busy);
+            _workflowListSelection.Handle(selectionHitRect, mod.ModIdentity, !busy && !mod.IsProtectedSystemPackage);
+            WorkflowListSelection.DrawMark(selectionHitRect, selected, !busy, mod.IsProtectedSystemPackage);
             Text.Font = GameFont.Tiny;
             string displayName = ModNameTranslationCache.GetDisplayName(mod);
             Rect nameRect = new Rect(modCell.x + 27f, modCell.y + 3f, modCell.width - 29f, 18f);
@@ -498,117 +486,7 @@ namespace AutoTranslator_Core
                 OpenPerModDryRunReport(mod, report);
         }
 
-        private static void HandleWorkflowSelectionGesture(
-            Rect hitRect,
-            WorkflowModSummary mod,
-            bool busy)
-        {
-            Event current = Event.current;
-            if (mod == null || mod.IsProtectedSystemPackage || busy) return;
-            bool inside = hitRect.Contains(current.mousePosition);
-            if (current.type == EventType.MouseDown && current.button == 0 && inside)
-            {
-                _workflowSelectionGestureActive = true;
-                _workflowSelectionGestureVisited.Clear();
-                ToggleWorkflowModSelectionOnce(mod.ModIdentity);
-                current.Use();
-                return;
-            }
-            if (current.type == EventType.MouseDrag && current.button == 0 &&
-                _workflowSelectionGestureActive && inside)
-            {
-                ToggleWorkflowModSelectionOnce(mod.ModIdentity);
-                current.Use();
-            }
-        }
-
-        private static void ToggleWorkflowModSelectionOnce(string modIdentity)
-        {
-            if (string.IsNullOrWhiteSpace(modIdentity) ||
-                !_workflowSelectionGestureVisited.Add(modIdentity)) return;
-            if (!_workflowSelectedModIdentities.Remove(modIdentity))
-                _workflowSelectedModIdentities.Add(modIdentity);
-        }
-
-        private static void UpdateWorkflowSelectionAutoScroll(
-            Rect listRect,
-            IList<WorkflowModSummary> mods,
-            float rowHeight,
-            float maximumScroll,
-            bool busy)
-        {
-            if (!_workflowSelectionGestureActive || busy ||
-                Event.current.type != EventType.Repaint || !Input.GetMouseButton(0)) return;
-            Vector2 mouse = Event.current.mousePosition;
-            Rect selectionColumn = new Rect(
-                listRect.x - WorkflowSelectionAutoScrollHorizontalTolerance,
-                listRect.y,
-                35f + WorkflowSelectionAutoScrollHorizontalTolerance * 2f,
-                listRect.height);
-            if (mouse.x < selectionColumn.x || mouse.x > selectionColumn.xMax) return;
-            float overflow = mouse.y < listRect.y
-                ? mouse.y - listRect.y
-                : mouse.y > listRect.yMax ? mouse.y - listRect.yMax : 0f;
-            float distance = Mathf.Abs(overflow);
-            if (distance <= WorkflowSelectionAutoScrollStartDistance) return;
-            float normalized = Mathf.Clamp01(
-                (distance - WorkflowSelectionAutoScrollStartDistance) /
-                Mathf.Max(1f, WorkflowSelectionAutoScrollFullSpeedDistance -
-                               WorkflowSelectionAutoScrollStartDistance));
-            float eased = normalized * normalized;
-            float speed = Mathf.Lerp(
-                WorkflowSelectionAutoScrollMinimumSpeed,
-                WorkflowSelectionAutoScrollMaximumSpeed,
-                eased);
-            float direction = overflow < 0f ? -1f : 1f;
-            float deltaTime = Mathf.Clamp(Time.unscaledDeltaTime, 1f / 240f, 0.05f);
-            float previous = _workflowModScroll.y;
-            _workflowModScroll.y = Mathf.Clamp(
-                previous + direction * speed * deltaTime, 0f, maximumScroll);
-            if (Mathf.Approximately(previous, _workflowModScroll.y)) return;
-            int rowIndex = direction < 0f
-                ? Mathf.FloorToInt(_workflowModScroll.y / rowHeight)
-                : Mathf.FloorToInt(
-                    (_workflowModScroll.y + listRect.height - 1f) / rowHeight);
-            if (rowIndex < 0 || rowIndex >= (mods?.Count ?? 0)) return;
-            WorkflowModSummary mod = mods[rowIndex];
-            if (mod == null || mod.IsProtectedSystemPackage) return;
-            ToggleWorkflowModSelectionOnce(mod.ModIdentity);
-        }
-
-        private static void EndWorkflowSelectionGesture()
-        {
-            _workflowSelectionGestureActive = false;
-            _workflowSelectionGestureVisited.Clear();
-        }
-
-        private static void DrawWorkflowSelectionMark(
-            Rect rect,
-            bool selected,
-            bool protectedSystemPackage,
-            bool busy)
-        {
-            Text.Font = GameFont.Medium;
-            Text.Anchor = TextAnchor.MiddleCenter;
-            if (protectedSystemPackage)
-            {
-                GUI.color = new Color(0.48f, 0.50f, 0.52f);
-                Widgets.Label(rect, "×");
-            }
-            else if (selected)
-            {
-                GUI.color = busy ? Color.grey : WorkflowUiStyle.GoodText;
-                Widgets.Label(rect, "✓");
-            }
-            else
-            {
-                GUI.color = busy ? Color.grey : new Color(0.86f, 0.34f, 0.31f);
-                Widgets.Label(rect, "×");
-            }
-            GUI.color = Color.white;
-            Text.Anchor = TextAnchor.UpperLeft;
-            Text.Font = GameFont.Small;
-        }
+        private static void EndWorkflowSelectionGesture() => _workflowListSelection.StopDrag();
 
         private static void DrawWorkflowEffectiveStateLines(Rect rect, WorkflowModSummary mod)
         {

@@ -4,6 +4,8 @@
   <ATC_Log_BatchBackupSuccess>สร้างข้อมูลสำรองคำแปลสำหรับ {0} ม็อดแล้ว</ATC_Log_BatchBackupSuccess>
   <ATC_Cloud_RecordRecovered>ระเบียนเดิมของ {0} ใช้งานไม่ได้ จึงเลือกคำแปลที่ดาวน์โหลดได้ให้อัตโนมัติ</ATC_Cloud_RecordRecovered>
   <ATC_Cloud_DownloadHttpFailed>ดาวน์โหลดจากคลาวด์สำหรับ {0} ล้มเหลว (HTTP {1}): {2}</ATC_Cloud_DownloadHttpFailed>
+  <ATC_Cloud_Status_Downloaded>ดาวน์โหลดแล้ว</ATC_Cloud_Status_Downloaded>
+  <ATC_Type_AI>คำแปลจาก AI</ATC_Type_AI>
   <ATC_Cloud_OrderTitle>ลำดับการโหลดคำแปลจากคลาวด์</ATC_Cloud_OrderTitle>
   <ATC_Cloud_OrderSummary>รายการด้านบนจะแทนที่รายการด้านล่าง แสดงทั้งหมด {0} ม็อด</ATC_Cloud_OrderSummary>
   <ATC_Cloud_OrderReset>รีเซ็ตตามลำดับโหลดของเกม</ATC_Cloud_OrderReset>

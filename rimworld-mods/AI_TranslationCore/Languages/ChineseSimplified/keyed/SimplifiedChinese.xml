@@ -453,7 +453,7 @@
   <ATC_Cloud_Status_UpdateAvailable>🟢 发现更新</ATC_Cloud_Status_UpdateAvailable>
   <ATC_Cloud_Status_Outdated>🟡 翻译疑似过期</ATC_Cloud_Status_Outdated>
   <ATC_Cloud_Status_NoCloud>🔘 尚未有翻译</ATC_Cloud_Status_NoCloud>
-  <ATC_Cloud_Status_Latest>🔵 已是最新版</ATC_Cloud_Status_Latest>
+  <ATC_Cloud_Status_Downloaded>已下载</ATC_Cloud_Status_Downloaded>
   <ATC_Cloud_Btn_Download>一键空投</ATC_Cloud_Btn_Download>
   <ATC_Cloud_Btn_Upload>⬆️ 贡献翻译</ATC_Cloud_Btn_Upload>
   <ATC_Cloud_Btn_Uploading>⏳ 封装上传中...</ATC_Cloud_Btn_Uploading>

@@ -233,6 +233,32 @@ namespace AutoTranslator_Core
             }
         }
 
+        internal static void PreserveCloudOriginsAfterRepair(string languageRoot, string packageId, string file,
+            List<(string Key, string Before, string After)> repaired)
+        {
+            string path = GetProvenancePath(languageRoot, packageId);
+            if (!File.Exists(path)) return;
+            string relative = GetRelativeTranslationPath(languageRoot, file);
+            lock (TranslationXmlAtomicFileStore.GetFileLock(path))
+            {
+                var index = new Dictionary<string, TranslationProvenanceEntry>(LoadProvenanceIndex(path),
+                    StringComparer.OrdinalIgnoreCase);
+                bool changed = false;
+                foreach (var repair in repaired)
+                {
+                    string id = relative + "|" + repair.Key;
+                    if (!index.TryGetValue(id, out TranslationProvenanceEntry origin) ||
+                        !IsCloudOrigin(origin) || !HashMatches(origin, repair.Before)) continue;
+                    index[id] = CloneProvenance(origin, repair.After);
+                    changed = true;
+                }
+                if (changed) SaveProvenanceIndex(path, languageRoot, packageId, index);
+            }
+        }
+
+        private static bool IsCloudOrigin(TranslationProvenanceEntry origin) =>
+            string.Equals(origin?.SourceKind, ProvenanceKindCloud, StringComparison.OrdinalIgnoreCase);
+
         private static bool HasSameProvenance(
             TranslationProvenanceEntry existing, TranslationProvenanceEntry expected, string value)
         {

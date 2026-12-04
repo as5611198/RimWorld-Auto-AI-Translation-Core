@@ -33,6 +33,11 @@ namespace AutoTranslator_Core.Workflow.Persistence
             AND runs.rowid=(SELECT MAX(latest.rowid) FROM AnalysisRuns latest
                 WHERE latest.mod_identity=runs.mod_identity
                   AND latest.source_domain=runs.source_domain AND latest.state=1)";
+        private const string CurrentAnalyzerVersionSql =
+            @"((Candidates.source_domain=0 AND Candidates.xml_analyzer_version=@xml_version)
+               OR (Candidates.source_domain=1 AND Candidates.dll_analyzer_version=@dll_version))";
+        private const string ExpiredCandidateIdsSql = @"SELECT candidate_id FROM Candidates
+            WHERE is_present=0 OR (source_domain IN (0, 1) AND COALESCE(" + CurrentAnalyzerVersionSql + ",0)=0)";
         private readonly WorkflowDatabaseConnectionFactory _connections;
         private readonly HashSet<string> _languagesWithoutPendingFileOperations =
             new HashSet<string>(StringComparer.Ordinal);
@@ -72,19 +77,24 @@ namespace AutoTranslator_Core.Workflow.Persistence
                 }
 
                 using (DbTransaction transaction = connection.BeginTransaction())
+                using (DbCommand command = connection.CreateCommand())
                 {
+                    command.Transaction = transaction;
+                    AddAnalyzerVersionParameters(command);
                     reportProgress?.Invoke(1, totalStages, "删除过期候选的关联状态");
                     cancellationToken.ThrowIfCancellationRequested();
-                    Execute(connection, transaction,
-                        @"DELETE FROM TranslationFileEntries
-                          WHERE candidate_id IN (SELECT candidate_id FROM Candidates WHERE is_present=0);");
-                    Execute(connection, transaction,
-                        @"DELETE FROM PendingFileOperations
-                          WHERE candidate_id IN (SELECT candidate_id FROM Candidates WHERE is_present=0);");
+                    command.CommandText = "DELETE FROM TranslationFileEntries WHERE candidate_id IN (" +
+                        ExpiredCandidateIdsSql + ");";
+                    command.ExecuteNonQuery();
+                    command.CommandText = "DELETE FROM PendingFileOperations WHERE candidate_id IN (" +
+                        ExpiredCandidateIdsSql + ");";
+                    command.ExecuteNonQuery();
 
                     reportProgress?.Invoke(2, totalStages, "删除过期候选和关联译文记录");
                     cancellationToken.ThrowIfCancellationRequested();
-                    Execute(connection, transaction, "DELETE FROM Candidates WHERE is_present=0;");
+                    command.CommandText = "DELETE FROM Candidates WHERE candidate_id IN (" +
+                        ExpiredCandidateIdsSql + ");";
+                    command.ExecuteNonQuery();
                     transaction.Commit();
                 }
             }
@@ -129,7 +139,6 @@ namespace AutoTranslator_Core.Workflow.Persistence
                 {
                     WorkflowDatabaseSchema.EnsureCurrent(connection);
                     InitializeReferenceDictionary(connection);
-                    InvalidateObsoleteAnalyzerCandidates(connection);
                 }
                 AutoTranslatorSettings.AddDebugLog("workflow.database ready schema=" + WorkflowDatabaseSchema.CurrentVersion);
                 AutoTranslatorSettings.AddLog(
@@ -1244,7 +1253,8 @@ namespace AutoTranslator_Core.Workflow.Persistence
 
         private static string GetCurrentAnalyzerCandidateSql()
         {
-            return @"(Candidates.mod_version_fingerprint=Mods.version_fingerprint AND
+            return "(" + CurrentAnalyzerVersionSql + @" AND
+                  Candidates.mod_version_fingerprint=Mods.version_fingerprint AND
                   EXISTS (SELECT 1 FROM AnalysisRuns current_run
                       WHERE current_run.mod_identity=Candidates.mod_identity
                         AND current_run.source_domain=Candidates.source_domain
@@ -1253,9 +1263,7 @@ namespace AutoTranslator_Core.Workflow.Persistence
                             THEN Candidates.xml_analysis_fingerprint ELSE Candidates.dll_analysis_fingerprint END
                         AND current_run.rowid=(SELECT MAX(latest.rowid) FROM AnalysisRuns latest
                             WHERE latest.mod_identity=current_run.mod_identity
-                              AND latest.source_domain=current_run.source_domain AND latest.state=1)) AND
-                  ((Candidates.source_domain=0 AND Candidates.xml_analyzer_version=@xml_version)
-                   OR (Candidates.source_domain=1 AND Candidates.dll_analyzer_version=@dll_version)))";
+                              AND latest.source_domain=current_run.source_domain AND latest.state=1)))";
         }
 
         private static string GetTranslationCurrentSql()
@@ -1295,6 +1303,11 @@ namespace AutoTranslator_Core.Workflow.Persistence
         {
             Add(command, "@mod", modIdentity ?? string.Empty);
             Add(command, "@target_language", targetLanguage ?? string.Empty);
+            AddAnalyzerVersionParameters(command);
+        }
+
+        private static void AddAnalyzerVersionParameters(DbCommand command)
+        {
             Add(command, "@xml_version", WorkflowIdentity.XmlAnalyzerVersion);
             Add(command, "@dll_version", WorkflowIdentity.DllAnalyzerVersion);
         }
@@ -1312,7 +1325,7 @@ namespace AutoTranslator_Core.Workflow.Persistence
                 CreateAndFillTemporarySelection(
                     connection, SelectedWorkflowModsTable, ModIdentityColumn, modIdentities);
                 // Walk the selected Mods and their source domains before joining the larger
-                // candidate table so its (mod_identity, is_present, source_domain) index can be used.
+                // candidate table so obsolete analysis runs can be skipped before reading their candidates.
                 command.CommandText = $@"WITH SourceDomains(source_domain) AS (
                         SELECT 0 UNION ALL SELECT 1 WHERE @include_dll=1
                     ), CurrentCandidates AS (
@@ -1352,6 +1365,8 @@ namespace AutoTranslator_Core.Workflow.Persistence
                               AND runs.state=@completed
                             ORDER BY runs.rowid DESC LIMIT 1)
                             AND current_run.target_language=@target_language
+                            AND current_run.analyzer_version=CASE WHEN domains.source_domain=0
+                                THEN @xml_version ELSE @dll_version END
                         CROSS JOIN Mods ON Mods.mod_identity=current_run.mod_identity
                         CROSS JOIN Candidates ON Candidates.mod_identity=Mods.mod_identity
                             AND Candidates.source_domain=domains.source_domain
@@ -1359,8 +1374,7 @@ namespace AutoTranslator_Core.Workflow.Persistence
                             AND Candidates.mod_version_fingerprint=Mods.version_fingerprint
                             AND current_run.analysis_fingerprint=CASE WHEN Candidates.source_domain=0
                                 THEN Candidates.xml_analysis_fingerprint ELSE Candidates.dll_analysis_fingerprint END
-                        WHERE ((Candidates.source_domain=0 AND Candidates.xml_analyzer_version=@xml_version)
-                            OR (Candidates.source_domain=1 AND Candidates.dll_analyzer_version=@dll_version))
+                        WHERE {CurrentAnalyzerVersionSql}
                     ), CandidatesWithTranslationState AS (
                         SELECT scoped.*,
                                COALESCE(TranslationResults.translation_state, 0) AS translation_state,
@@ -3132,35 +3146,32 @@ namespace AutoTranslator_Core.Workflow.Persistence
 
         private ExpiredWorkflowDataSummary ReadExpiredDataSummary(DbConnection connection)
         {
-            return new ExpiredWorkflowDataSummary
+            using (DbCommand command = connection.CreateCommand())
             {
-                CandidateCount = CountRows(connection,
-                    "SELECT COUNT(*) FROM Candidates WHERE is_present=0;"),
-                TranslationResultCount = CountRows(connection,
-                    @"SELECT COUNT(*) FROM TranslationResults
-                      WHERE candidate_id IN (SELECT candidate_id FROM Candidates WHERE is_present=0);"),
-                TranslationFileEntryCount = CountRows(connection,
-                    @"SELECT COUNT(*) FROM TranslationFileEntries
-                      WHERE candidate_id IN (SELECT candidate_id FROM Candidates WHERE is_present=0);"),
-                PendingFileOperationCount = CountRows(connection,
-                    @"SELECT COUNT(*) FROM PendingFileOperations
-                      WHERE candidate_id IN (SELECT candidate_id FROM Candidates WHERE is_present=0);"),
-                DatabaseBytesBefore = GetDatabaseFileLength()
-            };
+                command.CommandText = "WITH ExpiredCandidates AS (" + ExpiredCandidateIdsSql + @")
+                    SELECT (SELECT COUNT(*) FROM ExpiredCandidates),
+                           (SELECT COUNT(*) FROM TranslationResults WHERE candidate_id IN (SELECT candidate_id FROM ExpiredCandidates)),
+                           (SELECT COUNT(*) FROM TranslationFileEntries WHERE candidate_id IN (SELECT candidate_id FROM ExpiredCandidates)),
+                           (SELECT COUNT(*) FROM PendingFileOperations WHERE candidate_id IN (SELECT candidate_id FROM ExpiredCandidates));";
+                AddAnalyzerVersionParameters(command);
+                using (DbDataReader reader = command.ExecuteReader())
+                {
+                    reader.Read();
+                    return new ExpiredWorkflowDataSummary
+                    {
+                        CandidateCount = reader.GetInt64(0),
+                        TranslationResultCount = reader.GetInt64(1),
+                        TranslationFileEntryCount = reader.GetInt64(2),
+                        PendingFileOperationCount = reader.GetInt64(3),
+                        DatabaseBytesBefore = GetDatabaseFileLength()
+                    };
+                }
+            }
         }
 
         private long GetDatabaseFileLength()
         {
             return File.Exists(DatabasePath) ? new FileInfo(DatabasePath).Length : 0L;
-        }
-
-        private static long CountRows(DbConnection connection, string sql)
-        {
-            using (DbCommand command = connection.CreateCommand())
-            {
-                command.CommandText = sql;
-                return Convert.ToInt64(command.ExecuteScalar());
-            }
         }
 
         private static string ValidateSqlIdentifier(string identifier, string parameterName)
@@ -3236,23 +3247,6 @@ namespace AutoTranslator_Core.Workflow.Persistence
                 current = current.InnerException;
             }
             return false;
-        }
-
-        private static void InvalidateObsoleteAnalyzerCandidates(DbConnection connection)
-        {
-            using (DbCommand command = connection.CreateCommand())
-            {
-                command.CommandText = @"UPDATE Candidates SET is_present=0, updated_utc=@updated
-                    WHERE is_present<>0 AND
-                         ((source_domain=0 AND
-                              (xml_analyzer_version IS NULL OR xml_analyzer_version<>@xml_version))
-                       OR (source_domain=1 AND
-                              (dll_analyzer_version IS NULL OR dll_analyzer_version<>@dll_version)));";
-                Add(command, "@updated", ToDbTime(DateTime.UtcNow));
-                Add(command, "@xml_version", WorkflowIdentity.XmlAnalyzerVersion);
-                Add(command, "@dll_version", WorkflowIdentity.DllAnalyzerVersion);
-                command.ExecuteNonQuery();
-            }
         }
 
         private sealed class ConfirmedDatabaseCorruptionException : Exception

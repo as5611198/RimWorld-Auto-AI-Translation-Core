@@ -185,57 +185,47 @@ namespace AutoTranslator_Core
 
         private static bool HasProtectedTokenMismatch(string translated, string original)
         {
-            if (string.IsNullOrEmpty(original)) return false;
-            if (string.IsNullOrEmpty(translated)) return ProtectedTokenRegex.IsMatch(original);
-
-            var tokens = ProtectedTokenRegex.Matches(original)
-                .Cast<Match>()
-                .GroupBy(m => m.Value)
-                .ToDictionary(g => g.Key, g => g.Count(), StringComparer.Ordinal);
-
-            var translatedTokens = ProtectedTokenRegex.Matches(translated)
-                .Cast<Match>()
-                .GroupBy(m => m.Value)
-                .ToDictionary(g => g.Key, g => g.Count(), StringComparer.Ordinal);
-
-            if (tokens.Count != translatedTokens.Count) return true;
-
-            foreach (var pair in tokens)
-            {
-                if (!translatedTokens.TryGetValue(pair.Key, out int translatedCount) ||
-                    translatedCount != pair.Value)
-                    return true;
-            }
-
-            return false;
+            return TryDescribeTokenMismatch(translated, original, ProtectedTokenRegex, 0, out _);
         }
 
-        private static bool HasFormatArgumentMismatch(string translated, string original)
+        private static bool TryDescribeTokenMismatch(string translated, string original, Regex pattern,
+            int matchGroup, out string detail)
         {
+            detail = string.Empty;
             if (string.IsNullOrEmpty(original)) return false;
-            if (string.IsNullOrEmpty(translated)) return FormatArgumentRegex.IsMatch(original);
 
-            var originalArgs = FormatArgumentRegex.Matches(original)
+            Dictionary<string, int> CountTokens(string text) => pattern.Matches(text ?? string.Empty)
                 .Cast<Match>()
-                .GroupBy(m => m.Groups[1].Value)
-                .ToDictionary(g => g.Key, g => g.Count(), StringComparer.Ordinal);
+                .GroupBy(match => match.Groups[matchGroup].Value, StringComparer.Ordinal)
+                .ToDictionary(group => group.Key, group => group.Count(), StringComparer.Ordinal);
 
-            var translatedArgs = FormatArgumentRegex.Matches(translated)
-                .Cast<Match>()
-                .GroupBy(m => m.Groups[1].Value)
-                .ToDictionary(g => g.Key, g => g.Count(), StringComparer.Ordinal);
+            Dictionary<string, int> expected = CountTokens(original);
+            Dictionary<string, int> actual = CountTokens(translated);
+            if (expected.Count == actual.Count && expected.All(pair =>
+                    actual.TryGetValue(pair.Key, out int count) && count == pair.Value))
+                return false;
 
-            if (originalArgs.Count != translatedArgs.Count) return true;
-
-            foreach (var pair in originalArgs)
+            string ListDifferences(Dictionary<string, int> first, Dictionary<string, int> second)
             {
-                if (!translatedArgs.TryGetValue(pair.Key, out int count) || count != pair.Value)
+                var differences = new List<string>();
+                foreach (var pair in first)
                 {
-                    return true;
+                    second.TryGetValue(pair.Key, out int count);
+                    int difference = pair.Value - count;
+                    if (difference <= 0) continue;
+                    string token = matchGroup == 0 ? pair.Key : "{" + pair.Key + "}";
+                    differences.Add(difference == 1 ? token : token + " ×" + difference);
                 }
+                return string.Join(", ", differences);
             }
 
-            return false;
+            string missing = ListDifferences(expected, actual);
+            string extra = ListDifferences(actual, expected);
+            var notes = new List<string>();
+            if (missing.Length > 0) notes.Add(AutoTranslatorMod.WfText("缺少 ", "Missing ") + missing);
+            if (extra.Length > 0) notes.Add(AutoTranslatorMod.WfText("多出 ", "Unexpected ") + extra);
+            detail = string.Join(AutoTranslatorMod.WfText("，", ", "), notes);
+            return true;
         }
 
         private static bool HasTranslatableTitleTagMismatch(string translated, string original)

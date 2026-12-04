@@ -83,7 +83,12 @@ namespace AutoTranslator_Core
         internal static void ReadDefInjectedEntry(
             XElement entry, Action<string, XElement> addEntry)
         {
-            XElement value = GetEntryValueElement(entry, true, out string key);
+            ReadEntry(entry, true, addEntry);
+        }
+
+        internal static void ReadEntry(XElement entry, bool defInjected, Action<string, XElement> addEntry)
+        {
+            XElement value = GetEntryValueElement(entry, defInjected, out string key);
             if (value.HasElements)
                 ReadListEntries(entry, GetQualifiedName(entry), addEntry);
             else

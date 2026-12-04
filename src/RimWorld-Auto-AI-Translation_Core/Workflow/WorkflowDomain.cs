@@ -83,7 +83,8 @@ namespace AutoTranslator_Core.Workflow
         HistoricalDataMigration = 20,
         TranslationBackup = 21,
         TranslationBackupRestore = 22,
-        CloudUpload = 23
+        CloudUpload = 23,
+        LocalCloudTranslationDelete = 24
     }
 
     public enum WorkflowRunState : byte
@@ -262,6 +263,12 @@ namespace AutoTranslator_Core.Workflow
         public string LastSyncError { get; set; } = string.Empty;
         public DateTime? LastSyncedUtc { get; set; }
         public DateTime UpdatedUtc { get; set; }
+
+        internal bool HasCurrentAnalyzerVersion =>
+            SourceDomain == CandidateSourceDomain.Xml
+                ? string.Equals(XmlAnalyzerVersion, WorkflowIdentity.XmlAnalyzerVersion, StringComparison.Ordinal)
+                : SourceDomain == CandidateSourceDomain.Dll &&
+                  string.Equals(DllAnalyzerVersion, WorkflowIdentity.DllAnalyzerVersion, StringComparison.Ordinal);
 
         public CandidateClassification EffectiveClassification =>
             ClassificationFlagsCodec.GetEffective(this);

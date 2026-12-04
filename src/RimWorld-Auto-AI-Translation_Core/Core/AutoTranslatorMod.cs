@@ -23,7 +23,7 @@ namespace AutoTranslator_Core
     // EN: This class manages the main workflow and state for AutoTranslatorMod.
     public partial class AutoTranslatorMod : Mod
     {
-        internal const string BuildVersion = "4.6.2611272158";
+        internal const string BuildVersion = "4.6.2612040203";
         private const string BuildVersionLogMessage = "Mod version " + BuildVersion;
 
         // 這個欄位保存 設定 的執行狀態或快取資料。
