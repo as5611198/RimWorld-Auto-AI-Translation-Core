@@ -1,5 +1,7 @@
 # AI 智能漢化網絡（AI Translation Network / Auto Translation Core）
 
+**繁體中文 | [简体中文](README.zh-CN.md) | [English](README.en.md) | [日本語](README.ja.md) | [한국어](README.ko.md)**
+
 專為 RimWorld 打造的 AI 補位翻譯與本地化管理模組。從缺失的 XML 譯文、寫死在程式中的介面文字，到既有漢化包的管理，讓玩家可以在遊戲內掃描、翻譯、編輯及載入自己的譯文，而不必直接修改原始 Mod。
 
 ## 📢 版本狀態
