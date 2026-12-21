@@ -1,445 +1,200 @@
+using AutoTranslator_Core.Workflow;
 using Newtonsoft.Json;
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
-using Verse;
-// 這個檔案負責 模組名稱翻譯快取 相關邏輯，支援 Auto Translation Core 的執行流程。
-// EN: This file contains mod name translation cache support code.
 
 namespace AutoTranslator_Core
 {
-    // 這個類別負責 模組名稱翻譯快取 的主要流程與狀態。
-    // EN: This class manages the main workflow and state for ModNameTranslationCache.
+    // This optional display cache is independent of candidates and never renames a Mod.
     internal static class ModNameTranslationCache
     {
-        // 這個常數定義 快取File名稱 的固定值。
-        // EN: This constant defines the fixed value for cache file name.
-        private const string CacheFileName = "ModNameTranslations.json";
-        private static readonly TimeSpan QueueInterval = TimeSpan.FromSeconds(2);
-        private static readonly TimeSpan FailedRetryInterval = TimeSpan.FromSeconds(30);
-        private static readonly object CacheLock = new object();
-        private static readonly HashSet<string> QueuedKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        private static readonly Dictionary<string, long> FailedRetryAfterTicks = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
-        private static Dictionary<string, CacheEntry> entries = new Dictionary<string, CacheEntry>(StringComparer.OrdinalIgnoreCase);
-        // 這個欄位保存 next佇列AllowedTicks 的執行狀態或快取資料。
-        // EN: This field stores next queue allowed ticks runtime state or cached data.
-        private static long nextQueueAllowedTicks = 0;
-        // 這個欄位保存 lastVisible佇列Key 的執行狀態或快取資料。
-        // EN: This field stores last visible queue key runtime state or cached data.
-        private static string lastVisibleQueueKey = "";
-        // 這個欄位保存 loaded 的執行狀態或快取資料。
-        // EN: This field stores loaded runtime state or cached data.
-        private static bool loaded = false;
-        private static bool loadInProgress = false;
-        // 這個欄位保存 dirty 的執行狀態或快取資料。
-        // EN: This field stores dirty runtime state or cached data.
-        private static bool dirty = false;
-
-        // 這個類別負責 快取Entry 的主要流程與狀態。
-        // EN: This class manages the main workflow and state for CacheEntry.
-        private class CacheEntry
+        private sealed class Entry
         {
-            // 這個欄位保存 目標語言 的執行狀態或快取資料。
-            // EN: This field stores target language runtime state or cached data.
             public string TargetLanguage;
-            // 這個欄位保存 PackageId 的執行狀態或快取資料。
-            // EN: This field stores package id runtime state or cached data.
             public string PackageId;
-            // 這個欄位保存 Source名稱 的執行狀態或快取資料。
-            // EN: This field stores source name runtime state or cached data.
             public string SourceName;
-            // 這個欄位保存 Translated名稱 的執行狀態或快取資料。
-            // EN: This field stores translated name runtime state or cached data.
             public string TranslatedName;
-            // 這個欄位保存 UpdatedUtc 的執行狀態或快取資料。
-            // EN: This field stores updated UTC runtime state or cached data.
             public string UpdatedUtc;
         }
 
-        // 這個方法負責嘗試執行 Get 並回報是否成功。
-        // EN: This method tries to get and reports whether it succeeded.
-        public static bool TryGet(ModMetaData mod, out string translated)
-        {
-            translated = "";
-            if (!IsValidMod(mod)) return false;
+        private static readonly object Sync = new object();
+        private static Dictionary<string, Entry> _entries = new Dictionary<string, Entry>(StringComparer.OrdinalIgnoreCase);
+        private static readonly Dictionary<string, string> Keys = new Dictionary<string, string>(StringComparer.Ordinal);
+        private static readonly Dictionary<string, DateTime> RetryAfter = new Dictionary<string, DateTime>(StringComparer.Ordinal);
+        private static string _path;
+        private static bool _loadStarted;
+        private static bool _loaded;
+        private static DateTime _nextQueueUtc;
+        private static CancellationTokenSource _activeCancellation;
 
+        internal static string GetDisplayName(WorkflowModSummary mod)
+        {
+            string original = mod?.DisplayName ?? string.Empty;
+            AutoTranslatorSettings settings = AutoTranslatorMod.Settings;
+            if (mod == null || mod.IsProtectedSystemPackage || settings == null || !settings.TranslateWorkbenchModNames) return original;
+            string key = GetKey(settings.TargetLang, mod.PackageId, original);
             EnsureLoadStarted();
-            lock (CacheLock)
+            lock (Sync)
             {
-                if (!loaded) return false;
-            }
-
-            string key = BuildCacheKey(mod);
-            lock (CacheLock)
-            {
-                if (!entries.TryGetValue(key, out CacheEntry entry)) return false;
-                if (!MatchesCurrentMod(entry, mod)) return false;
-                if (string.IsNullOrWhiteSpace(entry.TranslatedName)) return false;
-                if (LanguageDetector.LooksLikePlaceholderTranslation(entry.TranslatedName, AutoTranslatorMod.Settings.TargetLang))
-                {
-                    entries.Remove(key);
-                    dirty = true;
-                    return false;
-                }
-
-                translated = LanguageDetector.NormalizeChineseVariant(entry.TranslatedName, AutoTranslatorMod.Settings.TargetLang);
-                if (!string.Equals(translated, entry.TranslatedName, StringComparison.Ordinal))
-                {
-                    entry.TranslatedName = translated;
-                    entry.UpdatedUtc = DateTime.UtcNow.ToString("o");
-                    dirty = true;
-                }
-                return true;
+                if (!_loaded || !_entries.TryGetValue(key, out Entry entry) || entry == null ||
+                    entry.TargetLanguage != settings.TargetLang.ToString() ||
+                    !string.Equals(entry.PackageId, mod.PackageId, StringComparison.OrdinalIgnoreCase) ||
+                    entry.SourceName != original || string.IsNullOrWhiteSpace(entry.TranslatedName) ||
+                    LanguageDetector.LooksLikePlaceholderTranslation(entry.TranslatedName, settings.TargetLang))
+                    return original;
+                string translated = LanguageDetector.NormalizeChineseVariant(entry.TranslatedName, settings.TargetLang);
+                return string.Equals(translated.Trim(), original.Trim(), StringComparison.OrdinalIgnoreCase)
+                    ? original : translated + " / " + original;
             }
         }
 
-        // 這個方法負責嘗試執行 MarkQueued 並回報是否成功。
-        // EN: This method tries to mark queued and reports whether it succeeded.
-        public static bool TryMarkQueued(ModMetaData mod)
+        internal static void CancelPending()
         {
-            if (!IsValidMod(mod)) return false;
-            if (TryGet(mod, out _)) return false;
-
-            string key = BuildCacheKey(mod);
-            lock (CacheLock)
-            {
-                if (FailedRetryAfterTicks.TryGetValue(key, out long retryAfterTicks))
-                {
-                    if (DateTime.UtcNow.Ticks < retryAfterTicks) return false;
-                    FailedRetryAfterTicks.Remove(key);
-                }
-
-                return QueuedKeys.Add(key);
-            }
+            lock (Sync) _activeCancellation?.Cancel();
         }
 
-        // 這個方法負責嘗試執行 BeginVisible佇列 並回報是否成功。
-        // EN: This method tries to begin visible queue and reports whether it succeeded.
-        public static bool TryBeginVisibleQueue(IEnumerable<ModMetaData> visibleMods)
+        internal static bool IsRunning { get { lock (Sync) return _activeCancellation != null; } }
+
+        internal static void QueueVisible(IEnumerable<WorkflowModSummary> visible)
         {
-            string visibleKey = BuildVisibleKey(visibleMods);
-            if (string.IsNullOrEmpty(visibleKey)) return false;
-
-            long nowTicks = DateTime.UtcNow.Ticks;
-            lock (CacheLock)
-            {
-                if (string.Equals(visibleKey, lastVisibleQueueKey, StringComparison.Ordinal) &&
-                    nowTicks < nextQueueAllowedTicks)
-                {
-                    return false;
-                }
-
-                lastVisibleQueueKey = visibleKey;
-                nextQueueAllowedTicks = nowTicks + QueueInterval.Ticks;
-                return true;
-            }
-        }
-
-        public static bool TryBeginVisibleQueue(IList<ModMetaData> mods, int firstVisible, int lastVisible)
-        {
-            string visibleKey = BuildVisibleKey(mods, firstVisible, lastVisible);
-            if (string.IsNullOrEmpty(visibleKey)) return false;
-
-            long nowTicks = DateTime.UtcNow.Ticks;
-            lock (CacheLock)
-            {
-                if (string.Equals(visibleKey, lastVisibleQueueKey, StringComparison.Ordinal) &&
-                    nowTicks < nextQueueAllowedTicks)
-                {
-                    return false;
-                }
-
-                lastVisibleQueueKey = visibleKey;
-                nextQueueAllowedTicks = nowTicks + QueueInterval.Ticks;
-                return true;
-            }
-        }
-
-        // 這個方法負責標記 Failed 狀態。
-        // EN: This method marks failed.
-        public static void MarkFailed(IEnumerable<ModMetaData> mods)
-        {
-            if (mods == null) return;
-
-            long retryAfterTicks = DateTime.UtcNow.Add(FailedRetryInterval).Ticks;
-            lock (CacheLock)
-            {
-                foreach (var mod in mods)
-                {
-                    if (!IsValidMod(mod)) continue;
-                    FailedRetryAfterTicks[BuildCacheKey(mod)] = retryAfterTicks;
-                }
-            }
-        }
-
-        // 這個方法負責處理 ReleaseQueued 相關流程。
-        // EN: This method handles release queued.
-        public static void ReleaseQueued(IEnumerable<ModMetaData> mods)
-        {
-            if (mods == null) return;
-
-            lock (CacheLock)
-            {
-                foreach (var mod in mods)
-                {
-                    if (!IsValidMod(mod)) continue;
-                    QueuedKeys.Remove(BuildCacheKey(mod));
-                }
-            }
-        }
-
-        // 這個方法負責處理 Store 相關流程。
-        // EN: This method handles store.
-        public static void Store(ModMetaData mod, string translated)
-        {
-            if (!IsValidMod(mod)) return;
-            if (string.IsNullOrWhiteSpace(translated)) return;
-            if (LanguageDetector.LooksLikePlaceholderTranslation(translated, AutoTranslatorMod.Settings.TargetLang)) return;
-
-            translated = LanguageDetector.NormalizeChineseVariant(translated, AutoTranslatorMod.Settings.TargetLang);
+            AutoTranslatorSettings settings = AutoTranslatorMod.Settings;
+            if (settings == null || !settings.TranslateWorkbenchModNames ||
+                !AutoTranslatorAPI.HasUsableWorkflowConfiguration(TranslationTaskTier.Bulk) ||
+                AutoTranslatorSettings.IsCancellationRequested || WorkflowTaskCoordinator.Instance.IsBusy ||
+                AutoTranslatorSettings.LegacyPipelineIsRunning) return;
             EnsureLoadStarted();
-            string key = BuildCacheKey(mod);
-            lock (CacheLock)
+            TargetLanguage language = settings.TargetLang;
+            List<Entry> pending = new List<Entry>();
+            DateTime now = DateTime.UtcNow;
+            lock (Sync)
             {
-                entries[key] = new CacheEntry
+                if (!_loaded || _activeCancellation != null || now < _nextQueueUtc) return;
+                _nextQueueUtc = now.AddSeconds(2);
+                foreach (WorkflowModSummary mod in visible ?? Enumerable.Empty<WorkflowModSummary>())
                 {
-                    TargetLanguage = AutoTranslatorMod.Settings.TargetLang.ToString(),
-                    PackageId = mod.PackageId,
-                    SourceName = mod.Name,
-                    TranslatedName = translated.Trim(),
-                    UpdatedUtc = DateTime.UtcNow.ToString("o")
-                };
-                dirty = true;
+                    if (mod == null || mod.IsProtectedSystemPackage || string.IsNullOrWhiteSpace(mod.PackageId) ||
+                        string.IsNullOrWhiteSpace(mod.DisplayName)) continue;
+                    string key = GetKey(language, mod.PackageId, mod.DisplayName);
+                    if (_entries.TryGetValue(key, out Entry entry) && entry != null &&
+                        !string.IsNullOrWhiteSpace(entry.TranslatedName) &&
+                        !LanguageDetector.LooksLikePlaceholderTranslation(entry.TranslatedName, language)) continue;
+                    if (RetryAfter.TryGetValue(key, out DateTime retry) && now < retry) continue;
+                    if (pending.Any(item => string.Equals(item.PackageId, mod.PackageId, StringComparison.OrdinalIgnoreCase) &&
+                        item.SourceName == mod.DisplayName)) continue;
+                    pending.Add(new Entry { TargetLanguage = language.ToString(), PackageId = mod.PackageId, SourceName = mod.DisplayName });
+                    if (pending.Count == 30) break;
+                }
             }
+            if (pending.Count == 0 || !WorkflowTaskCoordinator.Instance.TryBegin(
+                WorkflowTaskKind.AiTranslation, "Translate Mod names", out WorkflowTaskLease lease)) return;
+            CancellationTokenSource cancellation = CancellationTokenSource.CreateLinkedTokenSource(lease.CancellationToken);
+            lock (Sync) _activeCancellation = cancellation;
+            string path = _path;
+            Task.Run(() => TranslateAsync(pending, language, path, lease, cancellation));
         }
 
-        // 這個方法負責清除 這段邏輯 資料。
-        // EN: This method clears .
-        public static void Clear()
+        private static async Task TranslateAsync(List<Entry> pending, TargetLanguage language, string path,
+            WorkflowTaskLease lease, CancellationTokenSource cancellation)
         {
-            lock (CacheLock)
-            {
-                entries.Clear();
-                QueuedKeys.Clear();
-                FailedRetryAfterTicks.Clear();
-                dirty = false;
-                loaded = true;
-                loadInProgress = false;
-            }
-
             try
             {
-                string path = GetCacheFilePath();
-                if (File.Exists(path)) File.Delete(path);
+                if (AutoTranslatorMod.Settings?.TranslateWorkbenchModNames != true ||
+                    AutoTranslatorMod.Settings.TargetLang != language) throw new OperationCanceledException();
+                WorkflowTaskCoordinator.Instance.ReportProgress(0, pending.Count, string.Empty,
+                    AutoTranslatorMod.WfText("正在翻译 Mod 名称", "Translating Mod names"));
+                List<string> translated = await AutoTranslatorAPI.TranslateLegacyUiBatchAsync(
+                    pending.Select(item => item.SourceName).ToList(), language, cancellation.Token, "mod_name_translation");
+                cancellation.Token.ThrowIfCancellationRequested();
+                Dictionary<string, Entry> snapshot;
+                lock (Sync)
+                {
+                    for (int i = 0; i < pending.Count; i++)
+                    {
+                        if (LanguageDetector.LooksLikePlaceholderTranslation(translated[i], language))
+                        {
+                            RetryAfter[GetKey(language, pending[i].PackageId, pending[i].SourceName)] = DateTime.UtcNow.AddSeconds(30);
+                            continue;
+                        }
+                        pending[i].TranslatedName = translated[i].Trim();
+                        pending[i].UpdatedUtc = DateTime.UtcNow.ToString("o");
+                        _entries[GetKey(language, pending[i].PackageId, pending[i].SourceName)] = pending[i];
+                    }
+                    snapshot = new Dictionary<string, Entry>(_entries, StringComparer.OrdinalIgnoreCase);
+                }
+                Save(path, snapshot);
+                WorkflowTaskCoordinator.Instance.ReportProgress(pending.Count, pending.Count, string.Empty,
+                    AutoTranslatorMod.WfText("Mod 名称翻译完成", "Mod names translated"));
+                WorkflowTaskCoordinator.Instance.MarkTerminal(lease.RunId, WorkflowRunState.Completed);
+            }
+            catch (OperationCanceledException)
+            {
+                WorkflowTaskCoordinator.Instance.MarkTerminal(lease.RunId, WorkflowRunState.Cancelled);
             }
             catch (Exception ex)
             {
-                Log.Warning($"[AutoTranslationCore] Mod-name translation cache clear failed: {ex.Message}");
+                lock (Sync)
+                    foreach (Entry item in pending)
+                        RetryAfter[GetKey(language, item.PackageId, item.SourceName)] = DateTime.UtcNow.AddSeconds(30);
+                AutoTranslatorSettings.AddWarningLog("Mod 名称翻译失败：" + ex.Message);
+                WorkflowTaskCoordinator.Instance.MarkTerminal(lease.RunId, WorkflowRunState.Failed, ex.Message);
             }
-        }
-
-        // 這個方法負責保存 IfDirty 資料。
-        // EN: This method saves if dirty.
-        public static void SaveIfDirty()
-        {
-            Dictionary<string, CacheEntry> snapshot;
-            lock (CacheLock)
+            finally
             {
-                if (!loaded)
-                {
-                    if (!loadInProgress) EnsureLoadStarted();
-                    return;
-                }
-
-                if (!dirty) return;
-                snapshot = new Dictionary<string, CacheEntry>(entries, StringComparer.OrdinalIgnoreCase);
-                dirty = false;
+                lock (Sync) _activeCancellation = null;
+                cancellation.Dispose();
+                lease.Dispose();
             }
-
-            try
-            {
-                string path = GetCacheFilePath();
-                Directory.CreateDirectory(Path.GetDirectoryName(path));
-                File.WriteAllText(path, JsonConvert.SerializeObject(snapshot, Formatting.Indented));
-            }
-            catch (Exception ex)
-            {
-                lock (CacheLock)
-                {
-                    dirty = true;
-                }
-                Log.Warning($"[AutoTranslationCore] Mod-name translation cache save failed: {ex.Message}");
-            }
-        }
-
-        // 這個方法負責確保 Loaded 已準備完成。
-        // EN: This method ensures loaded is ready.
-        public static void PreloadAsync()
-        {
-            EnsureLoadStarted();
         }
 
         private static void EnsureLoadStarted()
         {
-            string path;
-            lock (CacheLock)
+            lock (Sync)
             {
-                if (loaded || loadInProgress) return;
-                loadInProgress = true;
-                path = GetCacheFilePath();
+                if (_loadStarted) return;
+                _loadStarted = true;
+                _path = Path.Combine(AutoTranslatorScanner.GetLocalPackPath(), "Cache", "ModNameTranslations.json");
             }
-
+            string path = _path;
             Task.Run(() =>
             {
-                Dictionary<string, CacheEntry> loadedEntries = null;
-                string error = null;
                 try
                 {
-                    if (File.Exists(path))
-                    {
-                        loadedEntries = JsonConvert.DeserializeObject<Dictionary<string, CacheEntry>>(File.ReadAllText(path));
-                    }
+                    Dictionary<string, Entry> entries = File.Exists(path)
+                        ? JsonConvert.DeserializeObject<Dictionary<string, Entry>>(File.ReadAllText(path)) : null;
+                    lock (Sync)
+                        if (entries != null) _entries = new Dictionary<string, Entry>(entries, StringComparer.OrdinalIgnoreCase);
                 }
-                catch (Exception ex)
-                {
-                    error = ex.Message;
-                }
-
-                lock (CacheLock)
-                {
-                    bool keepDirty = dirty;
-                    if (loadedEntries != null)
-                    {
-                        Dictionary<string, CacheEntry> merged = new Dictionary<string, CacheEntry>(loadedEntries, StringComparer.OrdinalIgnoreCase);
-                        foreach (var pair in entries)
-                        {
-                            merged[pair.Key] = pair.Value;
-                        }
-                        entries = merged;
-                    }
-                    else if (entries == null)
-                    {
-                        entries = new Dictionary<string, CacheEntry>(StringComparer.OrdinalIgnoreCase);
-                    }
-
-                    dirty = keepDirty;
-                    loaded = true;
-                    loadInProgress = false;
-                }
-
-                if (!string.IsNullOrEmpty(error))
-                {
-                    Log.Warning($"[AutoTranslationCore] Mod-name translation cache load failed: {error}");
-                }
+                catch (Exception ex) { AutoTranslatorSettings.AddWarningLog("读取 Mod 名称译文失败：" + ex.Message); }
+                finally { lock (Sync) _loaded = true; }
             });
         }
 
-        private static void EnsureLoaded()
+        private static string GetKey(TargetLanguage language, string packageId, string sourceName)
         {
-            lock (CacheLock)
+            string raw = language + "\n" + (packageId ?? string.Empty).ToLowerInvariant() + "\n" + sourceName;
+            lock (Sync)
             {
-                if (loaded) return;
-                loaded = true;
-                loadInProgress = false;
-
-                try
-                {
-                    string path = GetCacheFilePath();
-                    if (!File.Exists(path)) return;
-
-                    var loadedEntries = JsonConvert.DeserializeObject<Dictionary<string, CacheEntry>>(File.ReadAllText(path));
-                    if (loadedEntries != null)
-                    {
-                        entries = loadedEntries;
-                    }
-                }
-                catch (Exception ex)
-                {
-                    Log.Warning($"[AutoTranslationCore] Mod-name translation cache load failed: {ex.Message}");
-                    entries = new Dictionary<string, CacheEntry>(StringComparer.OrdinalIgnoreCase);
-                }
+                if (Keys.TryGetValue(raw, out string key)) return key;
+                using (SHA256 sha = SHA256.Create())
+                    key = BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(raw))).Replace("-", string.Empty);
+                Keys[raw] = key;
+                return key;
             }
         }
 
-        // 這個方法負責處理 MatchesCurrent模組 相關流程。
-        // EN: This method handles matches current mod.
-        private static bool MatchesCurrentMod(CacheEntry entry, ModMetaData mod)
+        private static void Save(string path, Dictionary<string, Entry> entries)
         {
-            return entry != null &&
-                   string.Equals(entry.TargetLanguage, AutoTranslatorMod.Settings.TargetLang.ToString(), StringComparison.Ordinal) &&
-                   string.Equals(entry.PackageId, mod.PackageId, StringComparison.OrdinalIgnoreCase) &&
-                   string.Equals(entry.SourceName, mod.Name, StringComparison.Ordinal);
-        }
-
-        // 這個方法負責判斷 IsValid模組 條件是否成立。
-        // EN: This method checks is valid mod.
-        private static bool IsValidMod(ModMetaData mod)
-        {
-            return mod != null &&
-                   AutoTranslatorMod.Settings != null &&
-                   !string.IsNullOrWhiteSpace(mod.PackageId) &&
-                   !string.IsNullOrWhiteSpace(mod.Name);
-        }
-
-        // 這個方法負責建立 快取Key 所需資料。
-        // EN: This method builds cache key.
-        private static string BuildCacheKey(ModMetaData mod)
-        {
-            string raw = $"{AutoTranslatorMod.Settings.TargetLang}\n{mod.PackageId.ToLowerInvariant()}\n{mod.Name}";
-            using (SHA256 sha = SHA256.Create())
-            {
-                byte[] hash = sha.ComputeHash(Encoding.UTF8.GetBytes(raw));
-                return BitConverter.ToString(hash).Replace("-", "");
-            }
-        }
-
-        // 這個方法負責建立 VisibleKey 所需資料。
-        // EN: This method builds visible key.
-        private static string BuildVisibleKey(IEnumerable<ModMetaData> visibleMods)
-        {
-            if (visibleMods == null) return "";
-
-            StringBuilder builder = new StringBuilder();
-            foreach (var mod in visibleMods)
-            {
-                if (!IsValidMod(mod)) continue;
-                if (builder.Length > 0) builder.Append('|');
-                builder.Append(mod.PackageId.ToLowerInvariant());
-                builder.Append(':');
-                builder.Append(mod.Name);
-            }
-
-            return builder.ToString();
-        }
-
-        private static string BuildVisibleKey(IList<ModMetaData> mods, int firstVisible, int lastVisible)
-        {
-            if (mods == null || mods.Count == 0) return "";
-
-            StringBuilder builder = new StringBuilder();
-            int first = Math.Max(0, firstVisible);
-            int last = Math.Min(mods.Count - 1, lastVisible);
-            for (int i = first; i <= last; i++)
-            {
-                var mod = mods[i];
-                if (!IsValidMod(mod)) continue;
-                if (builder.Length > 0) builder.Append('|');
-                builder.Append(mod.PackageId.ToLowerInvariant());
-                builder.Append(':');
-                builder.Append(mod.Name);
-            }
-
-            return builder.ToString();
-        }
-
-        // 這個方法負責取得 快取File路徑 資料。
-        // EN: This method gets cache file path.
-        private static string GetCacheFilePath()
-        {
-            return Path.Combine(AutoTranslatorScanner.GetLocalPackPath(), "Cache", CacheFileName);
+            Directory.CreateDirectory(Path.GetDirectoryName(path));
+            string temporary = path + ".tmp";
+            File.WriteAllText(temporary, JsonConvert.SerializeObject(entries, Formatting.Indented), new UTF8Encoding(false));
+            if (File.Exists(path)) File.Replace(temporary, path, null);
+            else File.Move(temporary, path);
         }
     }
 }

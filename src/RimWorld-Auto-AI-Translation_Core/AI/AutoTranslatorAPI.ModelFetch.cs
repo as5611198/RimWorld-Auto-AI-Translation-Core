@@ -13,9 +13,6 @@ namespace AutoTranslator_Core
     // EN: This class manages the main workflow and state for AutoTranslatorAPI.
     public static partial class AutoTranslatorAPI
     {
-        // 這個常數定義 模型取得DispatchTimeoutMs 的固定值。
-        // EN: This constant defines the fixed value for model fetch dispatch timeout ms.
-        private const int ModelFetchDispatchTimeoutMs = 5000;
         // 這個常數定義 模型取得Max自動Retries 的固定值。
         // EN: This constant defines the fixed value for model fetch max auto retries.
         private const int ModelFetchMaxAutoRetries = 3;
@@ -25,7 +22,8 @@ namespace AutoTranslator_Core
         public static string GetModelFetchFingerprint(ApiKeyConfig config)
         {
             if (config == null) return "";
-            return $"{config.Provider}|{CleanInput(config.CustomBaseUrl)}|{CleanInput(config.Key)}";
+            return $"{config.Provider}|{CleanInput(config.CustomBaseUrl)}|{CleanInput(config.Key)}|" +
+                   (config.Player2GameClientId ?? string.Empty).Trim();
         }
 
         // 這個方法負責處理 自動取得For設定 相關流程。
@@ -39,12 +37,17 @@ namespace AutoTranslator_Core
         // EN: This method handles maintain model fetch state.
         public static void MaintainModelFetchState()
         {
-            if (AutoTranslatorMod.Settings?.ApiConfigs == null) return;
+            if (AutoTranslatorMod.Settings == null) return;
 
-            for (int i = 0; i < AutoTranslatorMod.Settings.ApiConfigs.Count; i++)
+            List<ApiKeyConfig> translationConfigs = AutoTranslatorMod.Settings.ApiConfigs;
+            if (translationConfigs != null)
             {
-                MaintainModelFetchState(AutoTranslatorMod.Settings.ApiConfigs[i]);
+                for (int i = 0; i < translationConfigs.Count; i++)
+                {
+                    MaintainModelFetchState(translationConfigs[i]);
+                }
             }
+
         }
 
         // 這個方法負責處理 Maintain模型取得狀態 相關流程。
@@ -52,16 +55,6 @@ namespace AutoTranslator_Core
         public static void MaintainModelFetchState(ApiKeyConfig config)
         {
             if (config == null) return;
-
-            if (config.IsFetching && config.FetchStartedUtcTicks > 0)
-            {
-                double elapsedSeconds = (DateTime.UtcNow.Ticks - config.FetchStartedUtcTicks) / (double)TimeSpan.TicksPerSecond;
-                if (elapsedSeconds > 45.0)
-                {
-                    ResetModelFetchState(config);
-                    AutoTranslatorSettings.AddErrorLog(TranslateText("ATC_Error_FetchModelsWatchdogReleased", config.Provider.ToString()));
-                }
-            }
 
             if (ShouldAutoFetchModels(config))
             {
@@ -75,13 +68,24 @@ namespace AutoTranslator_Core
         {
             if (config == null) return false;
             if (!config.Enabled || config.IsFetching || AutoTranslatorSettings.IsRunning) return false;
+            if (Player2LocalApi.IsEnabled(config) || config.Provider == TranslatorProvider.LibreTranslate) return false;
 
             string fetchFingerprint = GetModelFetchFingerprint(config);
             return fetchFingerprint != config.lastFetchedKey &&
-                   CleanInput(config.Key).Length > 10 &&
+                   HasModelFetchCredential(config) &&
                    (string.IsNullOrEmpty(config.PendingFetchFingerprint) ||
                     config.PendingFetchFingerprint != fetchFingerprint ||
                     CanAutoRetryModelFetch(config, fetchFingerprint));
+        }
+
+        private static bool HasModelFetchCredential(ApiKeyConfig config)
+        {
+            if (config == null) return false;
+            if (Player2LocalApi.IsEnabled(config)) return Player2LocalApi.GetConfigurationProblem(config) == null;
+            if (!string.IsNullOrEmpty(CleanInput(config.Key))) return true;
+
+            return config.Provider == TranslatorProvider.Custom_OpenAI &&
+                   !string.IsNullOrWhiteSpace(config.CustomBaseUrl);
         }
 
         // 這個方法負責處理 自動取得For設定 相關流程。
@@ -91,7 +95,17 @@ namespace AutoTranslator_Core
             if (config == null) return;
             if (!config.Enabled) return;
             if (config.IsFetching && !force) return;
+            TranslatorProvider provider = config.Provider;
+            if (provider == TranslatorProvider.Player2 || provider == TranslatorProvider.LibreTranslate)
+            {
+                // Neither provider uses model discovery.
+                ResetModelFetchState(config, clearModels: true);
+                MarkModelFetchSuccess(config, GetModelFetchFingerprint(config));
+                return;
+            }
+#if !RIMWORLD_1_7
             ATC_Dispatcher.EnsureAlive();
+#endif
 
             if (force)
             {
@@ -105,9 +119,12 @@ namespace AutoTranslator_Core
             config.FetchStartedUtcTicks = DateTime.UtcNow.Ticks;
             config.PendingFetchFingerprint = fetchFingerprint;
             int fetchGeneration = ++config.FetchGeneration;
+            Func<bool> fetchCancelled = () => config.FetchGeneration != fetchGeneration ||
+                                               !config.IsFetching ||
+                                               GetModelFetchFingerprint(config) != fetchFingerprint;
             config.FetchedModels.Clear();
 
-            if (config.Provider == TranslatorProvider.DeepL)
+            if (provider == TranslatorProvider.DeepL)
             {
                 Task.Run(() =>
                 {
@@ -142,14 +159,22 @@ namespace AutoTranslator_Core
 
                 try
                 {
+                    if (fetchCancelled()) return;
                     string apiKey = CleanInput(config.Key);
-                    string baseUrl = GetBaseUrl(config);
-                    bool isGoogleRaw = (config.Provider == TranslatorProvider.Google && string.IsNullOrEmpty(config.CustomBaseUrl));
+                    string baseUrl = GetBaseUrl(config, provider);
+                    bool isGoogleRaw = provider == TranslatorProvider.Google;
                     string url = BuildModelsUrl(config, baseUrl, apiKey, isGoogleRaw);
 
                     int maxRetries = 2;
                     for (int attempt = 0; attempt <= maxRetries; attempt++)
                     {
+                        if (fetchCancelled()) return;
+#if RIMWORLD_1_7
+                        var headers = ApiRequestHeaders.Build(provider, apiKey);
+                        headers["Accept"] = "application/json";
+                        var resHolder = await NativeHttpTransport.SendAsync(
+                            url, "GET", null, headers, 15, fetchCancelled, false, true);
+#else
                         var tcs = new TaskCompletionSource<ATC_WebResponse>();
                         var dispatchStarted = new TaskCompletionSource<bool>();
 
@@ -157,7 +182,7 @@ namespace AutoTranslator_Core
                         {
                             try
                             {
-                                if (config.FetchGeneration != fetchGeneration || !config.IsFetching)
+                                if (fetchCancelled())
                                 {
                                     dispatchStarted.TrySetResult(false);
                                     return;
@@ -167,10 +192,8 @@ namespace AutoTranslator_Core
                                 request.timeout = 15;
                                 request.SetRequestHeader("Accept", "application/json");
 
-                                if (!isGoogleRaw && !string.IsNullOrEmpty(apiKey))
-                                {
-                                    request.SetRequestHeader("Authorization", $"Bearer {apiKey}");
-                                }
+                                foreach (var header in ApiRequestHeaders.Build(provider, apiKey))
+                                    request.SetRequestHeader(header.Key, header.Value);
 
                                 var operation = request.SendWebRequest();
                                 dispatchStarted.TrySetResult(true);
@@ -212,13 +235,14 @@ namespace AutoTranslator_Core
                             }
                         });
 
-                        var dispatchTask = await Task.WhenAny(dispatchStarted.Task, Task.Delay(ModelFetchDispatchTimeoutMs));
-                        if (dispatchTask != dispatchStarted.Task)
+                        // Main-thread dispatch waiting is not network time. Keep the model
+                        // lookup queued until Unity actually starts it, unless this fetch
+                        // generation is explicitly cancelled/reset.
+                        if (!await TranslationRequestSignalWaiter.WaitAsync(
+                                dispatchStarted.Task,
+                                fetchCancelled))
                         {
-                            Verse.Log.Warning($"[AutoTranslationCore] Fetch Models dispatch timed out before UnityWebRequest started [{config.Provider}] URL: {url}");
-                            AutoTranslatorSettings.AddErrorLog(TranslateText("ATC_Error_FetchModelsDispatchTimeout", config.Provider.ToString()));
-                            ScheduleModelFetchRetry(config, fetchGeneration);
-                            break;
+                            return;
                         }
 
                         try
@@ -228,19 +252,25 @@ namespace AutoTranslator_Core
                         }
                         catch (Exception ex)
                         {
+                            if (fetchCancelled()) return;
                             AutoTranslatorSettings.AddErrorLog(TranslateText("ATC_Error_FetchModelsException", config.Provider.ToString(), ex.Message));
-                            ScheduleModelFetchRetry(config, fetchGeneration);
+                            ScheduleModelFetchRetry(config, fetchGeneration, fetchFingerprint);
                             break;
                         }
 
                         var resHolder = await tcs.Task;
-                        if (config.FetchGeneration != fetchGeneration) return;
+#endif
+                        if (fetchCancelled() || resHolder.FailureKind == TranslationRequestFailureKind.Cancelled)
+                            return;
 
                         if (resHolder.IsSuccess)
                         {
                             List<string> models = ParseModelList(resHolder.ResponseBody, isGoogleRaw);
+                            if (fetchCancelled()) return;
                             if (models.Count > 0)
                             {
+                                CaptureModelCapabilities(config, resHolder.ResponseBody, isGoogleRaw);
+                                ApiThinkingPolicy.RememberModelCapabilities(config, resHolder.ResponseBody);
                                 config.FetchedModels = models.OrderBy(x => x).ToList();
                                 if (string.IsNullOrEmpty(config.SelectedModel)) config.SelectedModel = config.FetchedModels[0];
                                 MarkModelFetchSuccess(config, fetchFingerprint);
@@ -250,7 +280,7 @@ namespace AutoTranslator_Core
                             }
 
                             AutoTranslatorSettings.AddErrorLog(TranslateText("ATC_Error_FetchModels_Unknown", config.Provider.ToString(), "200", "Empty model list"));
-                            ScheduleModelFetchRetry(config, fetchGeneration);
+                            ScheduleModelFetchRetry(config, fetchGeneration, fetchFingerprint);
                             break;
                         }
 
@@ -265,14 +295,15 @@ namespace AutoTranslator_Core
                         }
 
                         LogModelFetchError(config, resHolder);
-                        ScheduleModelFetchRetry(config, fetchGeneration);
+                        ScheduleModelFetchRetry(config, fetchGeneration, fetchFingerprint);
                         break;
                     }
                 }
                 catch (Exception e)
                 {
+                    if (fetchCancelled()) return;
                     AutoTranslatorSettings.AddErrorLog(TranslateText("ATC_Error_FetchModelsException", config.Provider.ToString(), e.Message));
-                    ScheduleModelFetchRetry(config, fetchGeneration);
+                    ScheduleModelFetchRetry(config, fetchGeneration, fetchFingerprint);
                 }
                 finally
                 {
@@ -309,6 +340,7 @@ namespace AutoTranslator_Core
         public static void ResetModelFetchState(ApiKeyConfig config, bool clearModels = false)
         {
             if (config == null) return;
+            ApiThinkingPolicy.ForgetModelCapabilities(config);
             config.IsFetching = false;
             config.FetchStartedUtcTicks = 0L;
             config.FetchGeneration++;
@@ -317,6 +349,10 @@ namespace AutoTranslator_Core
             config.FetchRetryCount = 0;
             config.NextModelFetchRetryUtcTicks = 0L;
             if (clearModels) config.FetchedModels.Clear();
+            if (clearModels && config.FetchedModelSupportedParameters != null)
+                config.FetchedModelSupportedParameters.Clear();
+            if (clearModels && config.FetchedModelOutputTokenLimits != null)
+                config.FetchedModelOutputTokenLimits.Clear();
         }
 
         // 這個方法負責建立 Models網址 所需資料。
@@ -347,6 +383,13 @@ namespace AutoTranslator_Core
 
         // 這個方法負責處理 Decode回應Body 相關流程。
         // EN: This method handles decode response body.
+        private static string SanitizeUrlForLog(string url)
+        {
+            if (string.IsNullOrEmpty(url)) return "";
+            int queryStart = url.IndexOf('?');
+            return queryStart >= 0 ? url.Substring(0, queryStart) : url;
+        }
+
         private static string DecodeResponseBody(byte[] rawData)
         {
             if (rawData == null || rawData.Length == 0) return "";
@@ -389,6 +432,64 @@ namespace AutoTranslator_Core
             return list;
         }
 
+        private static void CaptureModelCapabilities(
+            ApiKeyConfig config,
+            string rawResponse,
+            bool isGoogleRaw)
+        {
+            if (config == null) return;
+            config.FetchedModelSupportedParameters =
+                new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+            config.FetchedModelOutputTokenLimits =
+                new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+
+            try
+            {
+                JObject root = JObject.Parse(rawResponse ?? string.Empty);
+                if (isGoogleRaw)
+                {
+                    JArray models = root["models"] as JArray;
+                    if (models == null) return;
+                    foreach (JToken item in models)
+                    {
+                        string id = item?["name"]?.ToString()?.Replace("models/", string.Empty);
+                        if (string.IsNullOrWhiteSpace(id)) continue;
+                        int? limit = ReadPositiveModelTokenLimit(item?["outputTokenLimit"]);
+                        if (limit.HasValue) config.FetchedModelOutputTokenLimits[id] = limit.Value;
+                    }
+                    return;
+                }
+                if (config.Provider != TranslatorProvider.OpenRouter) return;
+                JArray data = root["data"] as JArray;
+                if (data == null) return;
+                foreach (JToken item in data)
+                {
+                    string id = item?["id"]?.ToString();
+                    if (string.IsNullOrWhiteSpace(id)) continue;
+                    List<string> parameters = (item["supported_parameters"] as JArray)?
+                        .Select(value => value?.ToString())
+                        .Where(value => !string.IsNullOrWhiteSpace(value))
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .ToList() ?? new List<string>();
+                    config.FetchedModelSupportedParameters[id] = parameters;
+                    int? limit = ReadPositiveModelTokenLimit(
+                        item?["top_provider"]?["max_completion_tokens"]);
+                    if (limit.HasValue) config.FetchedModelOutputTokenLimits[id] = limit.Value;
+                }
+            }
+            catch (Exception ex)
+            {
+                Verse.Log.Warning("[AutoTranslationCore] Could not read model capabilities: " + ex.Message);
+            }
+        }
+
+        private static int? ReadPositiveModelTokenLimit(JToken token)
+        {
+            if (token == null) return null;
+            if (!long.TryParse(token.ToString(), out long value) || value <= 0L) return null;
+            return (int)Math.Min(int.MaxValue, value);
+        }
+
         // 這個方法負責標記 模型取得Success 狀態。
         // EN: This method marks model fetch success.
         private static void MarkModelFetchSuccess(ApiKeyConfig config, string fetchFingerprint)
@@ -401,13 +502,13 @@ namespace AutoTranslator_Core
 
         // 這個方法負責處理 Schedule模型取得Retry 相關流程。
         // EN: This method handles schedule model fetch retry.
-        private static void ScheduleModelFetchRetry(ApiKeyConfig config, int fetchGeneration)
+        private static void ScheduleModelFetchRetry(ApiKeyConfig config, int fetchGeneration, string fetchFingerprint)
         {
             if (config == null) return;
-            if (config.FetchGeneration != fetchGeneration) return;
+            if (config.FetchGeneration != fetchGeneration || !config.IsFetching) return;
 
             string fingerprint = GetModelFetchFingerprint(config);
-            if (string.IsNullOrEmpty(fingerprint)) return;
+            if (string.IsNullOrEmpty(fingerprint) || fingerprint != fetchFingerprint) return;
 
             config.lastFetchedKey = "";
             config.PendingFetchFingerprint = fingerprint;

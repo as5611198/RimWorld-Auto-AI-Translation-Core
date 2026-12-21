@@ -1,0 +1,85 @@
+<Project>
+  <PropertyGroup Condition="'$(AtcRimWorldVersion)' != ''">
+    <_AtcIlRepackExe>$([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)', '../packages/ILRepack.2.0.48/tools/ILRepack.exe'))</_AtcIlRepackExe>
+    <_AtcMergedDirectory>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'PrivateJson'))</_AtcMergedDirectory>
+    <_AtcMergedAssembly>$(_AtcMergedDirectory)$(TargetFileName)</_AtcMergedAssembly>
+    <_AtcMergedSymbols>$(_AtcMergedDirectory)$(TargetName).pdb</_AtcMergedSymbols>
+    <_AtcNewtonsoftJsonLicense>$(AtcNewtonsoftJsonPackageDirectory)/LICENSE.md</_AtcNewtonsoftJsonLicense>
+    <_AtcNewtonsoftJsonNoticeName>Newtonsoft.Json.LICENSE.txt</_AtcNewtonsoftJsonNoticeName>
+  </PropertyGroup>
+
+  <Target Name="MergeAtcPrivateNewtonsoftJson"
+          BeforeTargets="CopyFilesToOutputDirectory"
+          Condition="'$(AtcRimWorldVersion)' != '' and '$(DesignTimeBuild)' != 'true' and '$(SkipCopyBuildProduct)' != 'true' and '$(CopyBuildOutputToOutputDirectory)' != 'false'"
+          Inputs="@(IntermediateAssembly);@(ReferencePath);$(AtcNewtonsoftJsonAssembly);$(_AtcIlRepackExe);$(MSBuildThisFileFullPath)"
+          Outputs="$(_AtcMergedAssembly)">
+    <Error Condition="!Exists('$(_AtcIlRepackExe)')" Text="ILRepack 2.0.48 is missing. From the repository root, run: nuget restore RimWorld-Auto-AI-Translation_Core/packages.config -PackagesDirectory packages" />
+    <Error Condition="!Exists('$(AtcNewtonsoftJsonAssembly)')" Text="The Newtonsoft.Json assembly selected for RimWorld $(AtcRimWorldVersion) is missing: $(AtcNewtonsoftJsonAssembly)" />
+
+    <PropertyGroup>
+      <_AtcDotnetHost Condition="'$(DOTNET_HOST_PATH)' != ''">$(DOTNET_HOST_PATH)</_AtcDotnetHost>
+      <_AtcDotnetHost Condition="'$(_AtcDotnetHost)' == ''">dotnet</_AtcDotnetHost>
+      <_AtcIlRepackCommand Condition="'$(MSBuildRuntimeType)' == 'Core'">&quot;$(_AtcDotnetHost)&quot; &quot;$(_AtcIlRepackExe)&quot;</_AtcIlRepackCommand>
+      <_AtcIlRepackCommand Condition="'$(MSBuildRuntimeType)' != 'Core'">&quot;$(_AtcIlRepackExe)&quot;</_AtcIlRepackCommand>
+    </PropertyGroup>
+    <ItemGroup>
+      <_AtcRepackLibraryDirectory Include="@(ReferencePath->'%(RootDir)%(Directory).')" />
+    </ItemGroup>
+    <RemoveDuplicates Inputs="@(_AtcRepackLibraryDirectory)">
+      <Output TaskParameter="Filtered" ItemName="_AtcDistinctRepackLibraryDirectory" />
+    </RemoveDuplicates>
+
+    <!-- Always merge from the compiler's original assembly in obj. -->
+    <MakeDir Directories="$(_AtcMergedDirectory)" />
+    <Delete Files="$(_AtcMergedAssembly);$(_AtcMergedSymbols)" />
+    <Exec WorkingDirectory="$(MSBuildProjectDirectory)"
+          Command="$(_AtcIlRepackCommand) /internalize /out:&quot;$(_AtcMergedAssembly)&quot; @(_AtcDistinctRepackLibraryDirectory->'/lib:&quot;%(Identity)&quot;', ' ') &quot;@(IntermediateAssembly->'%(FullPath)')&quot; &quot;$(AtcNewtonsoftJsonAssembly)&quot;" />
+    <Error Condition="!Exists('$(_AtcMergedAssembly)')" Text="ILRepack did not produce the private Newtonsoft.Json build." />
+  </Target>
+
+  <Target Name="CopyAtcPrivateNewtonsoftJsonBuild"
+          AfterTargets="CopyFilesToOutputDirectory"
+          DependsOnTargets="MergeAtcPrivateNewtonsoftJson"
+          Condition="'$(AtcRimWorldVersion)' != '' and '$(DesignTimeBuild)' != 'true' and '$(SkipCopyBuildProduct)' != 'true' and '$(CopyBuildOutputToOutputDirectory)' != 'false'">
+    <!-- Break any links back to the original compiler outputs before replacing the bin files. -->
+    <Delete Files="$(TargetPath);$(TargetDir)$(TargetName).pdb"
+            Condition="'$(CreateHardLinksForCopyFilesToOutputDirectoryIfPossible)' == 'true' or '$(CreateSymbolicLinksForCopyFilesToOutputDirectoryIfPossible)' == 'true'" />
+    <Copy SourceFiles="$(_AtcMergedAssembly);$(_AtcNewtonsoftJsonLicense)"
+          DestinationFiles="$(TargetPath);$(TargetDir)$(_AtcNewtonsoftJsonNoticeName)"
+          SkipUnchangedFiles="true">
+      <Output TaskParameter="DestinationFiles" ItemName="FileWrites" />
+    </Copy>
+    <Copy SourceFiles="$(_AtcMergedSymbols)" DestinationFiles="$(TargetDir)$(TargetName).pdb"
+          SkipUnchangedFiles="true"
+          Condition="'$(CopyOutputSymbolsToOutputDirectory)' != 'false' and Exists('$(_AtcMergedSymbols)')">
+      <Output TaskParameter="DestinationFiles" ItemName="FileWrites" />
+    </Copy>
+    <Delete Files="$(TargetDir)$(TargetName).pdb"
+            Condition="'$(CopyOutputSymbolsToOutputDirectory)' != 'false' and !Exists('$(_AtcMergedSymbols)')" />
+    <Delete Files="$(TargetDir)Newtonsoft.Json.dll" />
+    <ItemGroup>
+      <FileWrites Include="$(_AtcMergedAssembly)" />
+      <FileWrites Include="$(_AtcMergedSymbols)" Condition="Exists('$(_AtcMergedSymbols)')" />
+    </ItemGroup>
+  </Target>
+
+  <Target Name="StageRimWorldModAssembly" DependsOnTargets="Build" Condition="'$(AtcRimWorldVersion)' != ''">
+    <Error Condition="!Exists('$(_AtcMergedAssembly)') or '$(DesignTimeBuild)' == 'true' or '$(SkipCopyBuildProduct)' == 'true' or '$(CopyBuildOutputToOutputDirectory)' == 'false'"
+           Text="StageRimWorldModAssembly requires the merged build output for RimWorld $(AtcRimWorldVersion)." />
+    <Error Condition="'$(AtcModPackageRoot)' == '' or !Exists('$(AtcModPackageRoot)/About/About.xml')"
+           Text="AtcModPackageRoot must point to the installable ATC Mod directory." />
+    <XmlPeek XmlInputPath="$(AtcModPackageRoot)/About/About.xml" Query="/ModMetaData/packageId/text()">
+      <Output TaskParameter="Result" ItemName="_AtcStagedPackageId" />
+    </XmlPeek>
+    <Error Condition="'@(_AtcStagedPackageId)' != 'Auto.AITranslation.Core'"
+           Text="AtcModPackageRoot must point to a Mod with package ID Auto.AITranslation.Core." />
+    <PropertyGroup>
+      <_AtcStageAssemblyDirectory>$([MSBuild]::NormalizeDirectory('$(AtcModPackageRoot)', '$(AtcRimWorldVersion)', 'Assemblies'))</_AtcStageAssemblyDirectory>
+    </PropertyGroup>
+
+    <Copy SourceFiles="$(_AtcMergedAssembly);$(_AtcNewtonsoftJsonLicense)"
+          DestinationFiles="$(_AtcStageAssemblyDirectory)$(TargetFileName);$(_AtcStageAssemblyDirectory)$(_AtcNewtonsoftJsonNoticeName)"
+          SkipUnchangedFiles="true" />
+    <Delete Files="$(_AtcStageAssemblyDirectory)Newtonsoft.Json.dll" />
+  </Target>
+</Project>

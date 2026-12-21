@@ -1,10 +1,14 @@
+using AutoTranslator_Core.TranslationPolicy;
 using Newtonsoft.Json;
 using RimWorld;
+using RimWorld.QuestGen;
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Reflection;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
@@ -56,6 +60,7 @@ namespace AutoTranslator_Core
 
         private class MemoryDropPayload
         {
+            public int PreparationGeneration;
             public bool KeyedOnly;
             public bool PackageScoped;
             public string PackageId;
@@ -80,6 +85,8 @@ namespace AutoTranslator_Core
         private class MemoryDropApplyState
         {
             public MemoryDropPayload Payload;
+            public LoadedLanguage Language;
+            public IEnumerator<int> ClearSteps;
             public System.Diagnostics.Stopwatch Timer;
             public List<KeyValuePair<string, string>> KeyedEntries = new List<KeyValuePair<string, string>>();
             public int KeyedIndex;
@@ -88,13 +95,31 @@ namespace AutoTranslator_Core
             public int CurrentDefEntryIndex;
             public DefInjectionPackage CurrentPackage;
             public Type CurrentDefType;
+            public HashSet<string> CurrentQuestTextPaths;
             public int InjectedKeyed;
             public int InjectedDefs;
             public int ClearedKeyed;
             public int ClearedDefs;
             public int RejectedDefs;
+            public int UnavailableDefs;
+            public string FirstUnavailableDef;
+            public int UnavailableDefPaths;
+            public readonly List<string> UnavailableDefPathExamples = new List<string>();
             public bool NeedsDataInjection;
             public bool PackageClearApplied;
+            public int ApplySlices;
+            public long MaxApplySliceMs;
+            public long FinalizeMs;
+            public bool FinalizationStarted;
+            public int FinalizationPhase;
+            public long BeforeInjectMs;
+            public long AfterInjectMs;
+            public long RestoreCleanupMs;
+            public long NormalizeMs;
+            public bool InjectionFailed;
+            public IEnumerator<int> FinalizationSteps;
+            public readonly Dictionary<DefInjectionPackage, Dictionary<string, DefInjectionPackage.DefInjection>> ChangedDefInjections =
+                new Dictionary<DefInjectionPackage, Dictionary<string, DefInjectionPackage.DefInjection>>();
             public readonly List<RuntimeDefRestoreRemoval> TemporaryDefRestores = new List<RuntimeDefRestoreRemoval>();
         }
 
@@ -107,10 +132,6 @@ namespace AutoTranslator_Core
                 _validationStats.Reset();
             }
 
-            lock (_loggedEnglishResidualContexts)
-            {
-                _loggedEnglishResidualContexts.Clear();
-            }
         }
 
 
@@ -154,7 +175,7 @@ namespace AutoTranslator_Core
                 return;
             }
 
-            AutoTranslatorSettings.AddLog("🩺 " + "ATC_Log_ValidationSummary".Translate(
+            AutoTranslatorSettings.AddLog("🩺 " + AutoTranslatorAPI.TranslateText("ATC_Log_ValidationSummary",
                 snapshot.NewlineFixed,
                 snapshot.RulePrefixFixed,
                 snapshot.TokenFixed,
@@ -178,6 +199,33 @@ namespace AutoTranslator_Core
         public static void RequestMemoryDrop()
         {
             QueueMemoryDropPreparation(false, true);
+        }
+
+        public static Task<bool> RequestMemoryDropAsync()
+        {
+            TaskCompletionSource<bool> completion = new TaskCompletionSource<bool>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            lock (_pendingInjectLock)
+            {
+                if (_memoryDropCompletionWaiters.Count == 0) _memoryDropCycleSucceeded = true;
+                _memoryDropCompletionWaiters.Add(completion);
+            }
+            QueueMemoryDropPreparation(false, true);
+            return completion.Task;
+        }
+
+        public static bool IsMemoryDropBusy
+        {
+            get
+            {
+                lock (_pendingInjectLock)
+                {
+                    return Interlocked.CompareExchange(ref _memoryDropPrepareRunning, 0, 0) != 0 ||
+                           _pendingMemoryDrop || _pendingKeyedMemoryDrop ||
+                           _pendingMemoryDropPackageIds.Count > 0 ||
+                           _pendingMemoryDropPayload != null || _activeMemoryDropApply != null;
+                }
+            }
         }
 
         public static void RequestMemoryDropForPackage(string packageId)
@@ -278,6 +326,7 @@ namespace AutoTranslator_Core
         private static void StartMemoryDropPreparationIfNeeded()
         {
             bool keyedOnly;
+            int generation;
             List<string> packageIds = null;
             Dictionary<string, Dictionary<string, HashSet<string>>> clearKeysByPackage = null;
             lock (_pendingInjectLock)
@@ -305,28 +354,43 @@ namespace AutoTranslator_Core
                 {
                     return;
                 }
+                if (Interlocked.CompareExchange(ref _memoryDropPrepareRunning, 1, 0) != 0) return;
+                generation = _memoryDropGeneration;
             }
 
-            if (Interlocked.CompareExchange(ref _memoryDropPrepareRunning, 1, 0) != 0)
-            {
-                return;
-            }
-
-            int generation = Volatile.Read(ref _memoryDropGeneration);
             Task.Run(() => PrepareMemoryDropPayloadWorker(keyedOnly, packageIds, clearKeysByPackage, generation));
         }
 
         private static void PrepareMemoryDropPayloadWorker(bool keyedOnly, List<string> packageIds, Dictionary<string, Dictionary<string, HashSet<string>>> clearKeysByPackage, int generation)
         {
+            System.Diagnostics.Stopwatch prepareTimer = System.Diagnostics.Stopwatch.StartNew();
             try
             {
                 MemoryDropPayload payload = BuildMemoryDropPayload(keyedOnly, packageIds, clearKeysByPackage);
+                prepareTimer.Stop();
+                int keyedCount = payload?.Keyed?.Count ?? 0;
+                int defTypeCount = payload?.DefsByType?.Count ?? 0;
+                int defEntryCount = payload?.DefsByType?.Sum(item => item?.Data?.Count ?? 0) ?? 0;
+                string scope = keyedOnly
+                    ? "keyed"
+                    : packageIds != null && packageIds.Count > 0
+                        ? "package"
+                        : "full";
+                AutoTranslatorSettings.AddLog(
+                    "⏱ Memory Drop 准备完成：耗时 " + prepareTimer.ElapsedMilliseconds +
+                    " ms；范围=" + scope +
+                    "；包=" + (packageIds?.Count ?? 0) +
+                    "；Keyed=" + keyedCount +
+                    "；Def=" + defEntryCount +
+                    "；Def 类型=" + defTypeCount +
+                    (payload == null ? "；无需应用" : string.Empty));
                 lock (_pendingInjectLock)
                 {
                     if (generation != Volatile.Read(ref _memoryDropGeneration)) return;
 
                     if (payload != null)
                     {
+                        payload.PreparationGeneration = generation;
                         _pendingMemoryDropPayload = payload;
                         if (payload.KeyedOnly)
                         {
@@ -377,21 +441,31 @@ namespace AutoTranslator_Core
             }
             catch (Exception ex)
             {
+                lock (_pendingInjectLock)
+                {
+                    if (generation != _memoryDropGeneration) return;
+                    _memoryDropCycleSucceeded = false;
+                }
                 AutoTranslatorSettings.AddErrorLog("❌ " + AutoTranslatorAPI.TranslateText("ATC_LogError_MemoryDropFailed", ex.Message));
-                Log.Error($"[AutoTranslationCore] Memory Drop preparation failed: {ex.Message}");
+                Log.Error($"[AutoTranslationCore] Memory Drop preparation failed: {ex}");
             }
             finally
             {
                 Interlocked.Exchange(ref _memoryDropPrepareRunning, 0);
                 StartMemoryDropPreparationIfNeeded();
+                CompleteMemoryDropWaitersIfIdle();
             }
         }
 
 
         internal static void PumpMainThreadDispatcher()
         {
-            if (_activeMemoryDropApply != null)
+            BindRuntimeTranslationLanguage(LanguageDatabase.activeLanguage);
+            TargetedHardcodedUi.HardcodedUiTargetedPatchManager.PumpReload();
+            int currentFrame = UnityEngine.Time.frameCount;
+            if (_activeMemoryDropApply != null && _lastMemoryDropApplyFrame != currentFrame)
             {
+                _lastMemoryDropApplyFrame = currentFrame;
                 ContinueMemoryDropApply();
             }
 
@@ -410,8 +484,9 @@ namespace AutoTranslator_Core
                 BeginMemoryDropApply(payload);
             }
 
-            if (_activeMemoryDropApply != null)
+            if (_activeMemoryDropApply != null && _lastMemoryDropApplyFrame != currentFrame)
             {
+                _lastMemoryDropApplyFrame = currentFrame;
                 ContinueMemoryDropApply();
             }
 
@@ -430,12 +505,14 @@ namespace AutoTranslator_Core
             return BuildMemoryDropPayload(keyedOnly, packageIds, null);
         }
 
-        private static MemoryDropPayload BuildMemoryDropPayload(bool keyedOnly, List<string> packageIds, Dictionary<string, Dictionary<string, HashSet<string>>> clearKeysByPackage)
+        private static MemoryDropPayload BuildMemoryDropPayload(bool keyedOnly, List<string> packageIds,
+            Dictionary<string, Dictionary<string, HashSet<string>>> clearKeysByPackage,
+            string packPath = null, string targetFolder = null, TranslationFileOrderSnapshot startupOrder = null)
         {
-            if (AutoTranslatorMod.Settings == null) return null;
+            if (startupOrder == null && AutoTranslatorMod.Settings == null) return null;
 
-            string packPath = GetLocalPackPath();
-            string targetFolder = GetFolderNameByLanguage(AutoTranslatorMod.Settings.TargetLang);
+            packPath = packPath ?? GetLocalPackPath();
+            targetFolder = targetFolder ?? GetFolderNameByLanguage(AutoTranslatorMod.Settings.TargetLang);
             string langRoot = Path.Combine(packPath, "Languages", targetFolder);
             if (!Directory.Exists(langRoot)) return null;
 
@@ -455,7 +532,7 @@ namespace AutoTranslator_Core
                 return null;
             }
 
-            if (!packageScoped && !keyedOnly && IsFullMemoryDropStampCurrent(langRoot, targetFolder))
+            if (startupOrder == null && !packageScoped && !keyedOnly && IsFullMemoryDropStampCurrent(langRoot, targetFolder))
             {
                 Log.Message("[AutoTranslationCore] Memory Drop skipped: translation files unchanged since last full injection.");
                 return null;
@@ -471,7 +548,7 @@ namespace AutoTranslator_Core
                 KeyedPath = keyedPath,
                 ClearKeysByDefType = BuildMemoryDropClearKeys(packageIds, clearKeysByPackage),
                 Keyed = Directory.Exists(keyedPath)
-                    ? LoadXmlFilesToDictForMemoryDrop(keyedPath, cleanPackageIds)
+                    ? LoadXmlFilesToDictForMemoryDrop(keyedPath, cleanPackageIds, startupOrder)
                     : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase),
                 DefsByType = new List<MemoryDropDefTypePayload>(),
                 PreparedAtUtc = DateTime.UtcNow
@@ -483,7 +560,7 @@ namespace AutoTranslator_Core
                 foreach (var typeDir in Directory.GetDirectories(defPath))
                 {
                     string defTypeName = Path.GetFileName(typeDir);
-                    var defDict = LoadXmlFilesToDictForMemoryDrop(typeDir, cleanPackageIds);
+                    var defDict = LoadXmlFilesToDictForMemoryDrop(typeDir, cleanPackageIds, startupOrder);
                     if (defDict.Count == 0) continue;
 
                     payload.DefsByType.Add(new MemoryDropDefTypePayload
@@ -553,14 +630,25 @@ namespace AutoTranslator_Core
 
                     if (!officialDefs.TryGetValue(pair.Key, out Dictionary<string, string> officialTypeTranslations)) continue;
                     MemoryDropDefTypePayload typePayload = GetOrCreateMemoryDropDefPayload(payload, pair.Key);
+                    bool quest = QuestTranslationPath.IsQuestDefType(pair.Key);
 
                     foreach (string key in pair.Value)
                     {
                         if (string.IsNullOrWhiteSpace(key)) continue;
                         if (typePayload.Data.ContainsKey(key)) continue;
-                        if (!officialTypeTranslations.TryGetValue(key, out string value) || string.IsNullOrWhiteSpace(value)) continue;
+                        string fallbackKey = key;
+                        if (quest)
+                        {
+                            string alternate = QuestTranslationPath.HasSlateRefSuffix(key)
+                                ? QuestTranslationPath.LegacyKey(key)
+                                : key + QuestTranslationPath.Suffix;
+                            if (typePayload.Data.ContainsKey(alternate)) continue;
+                            if (!officialTypeTranslations.ContainsKey(key)) fallbackKey = alternate;
+                        }
+                        if (!officialTypeTranslations.TryGetValue(fallbackKey, out string value) ||
+                            string.IsNullOrWhiteSpace(value)) continue;
 
-                        typePayload.Data[key] = value;
+                        typePayload.Data[fallbackKey] = value;
                         payload.OfficialFallbackDefs++;
                     }
                 }
@@ -680,22 +768,20 @@ namespace AutoTranslator_Core
             return result;
         }
 
-        private static Dictionary<string, string> LoadXmlFilesToDictForMemoryDrop(string path, HashSet<string> cleanPackageIds)
+        private static Dictionary<string, string> LoadXmlFilesToDictForMemoryDrop(string path, HashSet<string> cleanPackageIds,
+            TranslationFileOrderSnapshot order)
         {
-            if (cleanPackageIds == null || cleanPackageIds.Count == 0)
-            {
-                return LoadXmlFilesToDict(path);
-            }
-
-            var dict = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            bool filterPackages = cleanPackageIds != null && cleanPackageIds.Count > 0;
+            var dict = new Dictionary<string, string>(filterPackages ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
             if (!Directory.Exists(path)) return dict;
 
-            foreach (var file in GetXmlFilesCached(path, SearchOption.AllDirectories))
+            foreach (var file in GetXmlFilesCached(path, SearchOption.AllDirectories, order))
             {
-                string fileName = Path.GetFileNameWithoutExtension(file);
-                if (!cleanPackageIds.Any(cleanId => fileName.IndexOf(cleanId, StringComparison.OrdinalIgnoreCase) >= 0))
+                if (filterPackages)
                 {
-                    continue;
+                    string fileName = Path.GetFileNameWithoutExtension(file);
+                    if (!cleanPackageIds.Any(cleanId => fileName.IndexOf(cleanId, StringComparison.OrdinalIgnoreCase) >= 0))
+                        continue;
                 }
 
                 var fileDict = LoadXmlFileToDict(file);
@@ -715,12 +801,33 @@ namespace AutoTranslator_Core
 
         private static void BeginMemoryDropApply(MemoryDropPayload payload)
         {
-            if (payload == null) return;
+            if (payload == null || payload.PreparationGeneration != Volatile.Read(ref _memoryDropGeneration)) return;
             if (LanguageDatabase.activeLanguage == null || AutoTranslatorMod.Settings == null) return;
+            // Preserve the language-loading prerequisite of the game's global
+            // injection wrappers before creating any runtime replacement packages.
+            try { LanguageDatabase.activeLanguage.LoadData(); }
+            catch (Exception ex)
+            {
+                lock (_pendingInjectLock) _memoryDropCycleSucceeded = false;
+                AutoTranslatorSettings.AddErrorLog("Memory Drop 语言数据加载失败：" + ex.Message);
+                Log.Error($"[AutoTranslationCore] Memory Drop language loading failed: {ex}");
+                CompleteMemoryDropWaitersIfIdle();
+                return;
+            }
 
+            int defEntryCount = payload.DefsByType?.Sum(item => item?.Data?.Count ?? 0) ?? 0;
+            long queuedMs = payload.PreparedAtUtc == default(DateTime)
+                ? 0L
+                : Math.Max(0L, (long)(DateTime.UtcNow - payload.PreparedAtUtc).TotalMilliseconds);
+            AutoTranslatorSettings.AddLog(
+                "⏱ Memory Drop 开始主线程应用：等待 " + queuedMs +
+                " ms；范围=" + (payload.KeyedOnly ? "keyed" : payload.PackageScoped ? "package" : "full") +
+                "；Keyed=" + (payload.Keyed?.Count ?? 0) +
+                "；Def=" + defEntryCount);
             _activeMemoryDropApply = new MemoryDropApplyState
             {
                 Payload = payload,
+                Language = LanguageDatabase.activeLanguage,
                 Timer = System.Diagnostics.Stopwatch.StartNew(),
                 KeyedEntries = payload.Keyed != null
                     ? payload.Keyed.ToList()
@@ -733,38 +840,217 @@ namespace AutoTranslator_Core
             MemoryDropApplyState state = _activeMemoryDropApply;
             if (state == null) return;
 
+            System.Diagnostics.Stopwatch sliceTimer = System.Diagnostics.Stopwatch.StartNew();
+            string phase = !state.PackageClearApplied
+                ? "clear"
+                : state.KeyedIndex < state.KeyedEntries.Count
+                    ? "keyed"
+                    : state.DefTypeIndex < (state.Payload.DefsByType?.Count ?? 0) || state.CurrentDefEntries != null
+                        ? "def"
+                        : GetMemoryDropFinalizationPhaseName(state.FinalizationPhase);
+            bool shouldFinish = false;
+            bool finishSucceeded = false;
             try
             {
                 LoadedLanguage activeLang = LanguageDatabase.activeLanguage;
-                if (activeLang == null || AutoTranslatorMod.Settings == null)
+                if (activeLang == null || AutoTranslatorMod.Settings == null || !ReferenceEquals(state.Language, activeLang) ||
+                    !string.Equals(state.Payload.TargetFolder, GetFolderNameByLanguage(AutoTranslatorMod.Settings.TargetLang), StringComparison.OrdinalIgnoreCase))
                 {
-                    FinishMemoryDropApply(state, false);
+                    shouldFinish = true;
                     return;
                 }
 
-                ApplyPackageClearKeysIfNeeded(state, activeLang);
+                if (ContinuePackageClear(state, activeLang)) return;
                 if (ApplyKeyedBatch(state, activeLang)) return;
                 if (!state.Payload.KeyedOnly && ApplyDefBatch(state, activeLang)) return;
+                if (!state.Payload.KeyedOnly && !state.Payload.PackageScoped && ReferenceEquals(_earlyDefsToNormalize, activeLang))
+                    state.NeedsDataInjection = true;
+                if (!state.Payload.KeyedOnly && state.NeedsDataInjection && !state.FinalizationStarted)
+                {
+                    state.FinalizationStarted = true;
+                    return;
+                }
+                phase = GetMemoryDropFinalizationPhaseName(state.FinalizationPhase);
+                if (!state.Payload.KeyedOnly && state.NeedsDataInjection &&
+                    ContinueMemoryDropFinalization(state, activeLang)) return;
 
-                FinishMemoryDropApply(state, true);
+                shouldFinish = true;
+                finishSucceeded = true;
             }
             catch (Exception ex)
             {
                 AutoTranslatorSettings.AddErrorLog("❌ " + AutoTranslatorAPI.TranslateText("ATC_LogError_MemoryDropFailed", ex.Message));
-                Log.Error($"[AutoTranslationCore] Memory Drop Failed: {ex.Message}");
-                FinishMemoryDropApply(state, false);
+                if (state.FinalizationStarted) phase = GetMemoryDropFinalizationPhaseName(state.FinalizationPhase);
+                Log.Error($"[AutoTranslationCore] Memory Drop Failed: [{phase}] {ex}");
+                shouldFinish = true;
+            }
+            finally
+            {
+                sliceTimer.Stop();
+                state.ApplySlices++;
+                state.MaxApplySliceMs = Math.Max(state.MaxApplySliceMs, sliceTimer.ElapsedMilliseconds);
+                if (sliceTimer.ElapsedMilliseconds >= 50L)
+                {
+                    string timingDetail = "Memory Drop 主线程分片耗时 " + sliceTimer.ElapsedMilliseconds +
+                        " ms；阶段=" + phase +
+                        "；Keyed=" + state.KeyedIndex + "/" + state.KeyedEntries.Count +
+                        "；Def 类型=" + state.DefTypeIndex + "/" + (state.Payload.DefsByType?.Count ?? 0);
+                    if (sliceTimer.ElapsedMilliseconds >= 1000L)
+                        AutoTranslatorSettings.AddWarningLog(timingDetail);
+                    else
+                        AutoTranslatorSettings.AddDebugLog(timingDetail);
+                }
+                if (shouldFinish)
+                    FinishMemoryDropApply(state, finishSucceeded);
             }
         }
 
-        private static void ApplyPackageClearKeysIfNeeded(MemoryDropApplyState state, LoadedLanguage activeLang)
+        private static void QueueChangedDef(MemoryDropApplyState state, DefInjectionPackage package, string path)
         {
-            if (state == null || state.PackageClearApplied) return;
-            state.PackageClearApplied = true;
+            DefInjectionPackage.DefInjection injection;
+            if (!package.injections.TryGetValue(path, out injection)) return;
+            Dictionary<string, DefInjectionPackage.DefInjection> changes;
+            if (!state.ChangedDefInjections.TryGetValue(package, out changes))
+            {
+                changes = new Dictionary<string, DefInjectionPackage.DefInjection>(StringComparer.Ordinal);
+                state.ChangedDefInjections.Add(package, changes);
+            }
+            changes[path] = injection;
+        }
 
+        private static IEnumerator<int> InjectChangedDefs(MemoryDropApplyState state, bool reportMissingDefs)
+        {
+            foreach (var changedPackage in state.ChangedDefInjections)
+            {
+                // Use the game's own field/path injection logic, but supply only this
+                // operation's changed objects. Do not replace the live package dictionary.
+                var batch = new DefInjectionPackage(changedPackage.Key.defType);
+                int inspected = 0;
+                foreach (var changed in changedPackage.Value)
+                {
+                    if (++inspected % 64 == 0) yield return 0;
+                    var injection = changed.Value;
+                    DefInjectionPackage.DefInjection live;
+                    if (injection.injected || !changedPackage.Key.injections.TryGetValue(changed.Key, out live) ||
+                        !ReferenceEquals(live, injection)) continue;
+                    batch.injections[changed.Key] = injection;
+                    if (batch.injections.Count < 64) continue;
+                    ApplyChangedDefBatch(state, changedPackage.Key, batch, reportMissingDefs);
+                    batch = new DefInjectionPackage(changedPackage.Key.defType);
+                    yield return 0;
+                }
+                if (batch.injections.Count > 0)
+                {
+                    ApplyChangedDefBatch(state, changedPackage.Key, batch, reportMissingDefs);
+                    yield return 0;
+                }
+            }
+        }
+
+        private static void ApplyChangedDefBatch(MemoryDropApplyState state, DefInjectionPackage original,
+            DefInjectionPackage batch, bool reportMissingDefs)
+        {
+            batch.InjectIntoDefs(reportMissingDefs);
+            original.loadSyntaxSuggestions.AddRange(batch.loadSyntaxSuggestions);
+            if (!reportMissingDefs) return;
+            foreach (string error in batch.loadErrors)
+            {
+                original.loadErrors.Add(error);
+                AutoTranslatorSettings.AddWarningLog("XML 增量注入：" + error);
+            }
+            foreach (var entry in batch.injections)
+            {
+                if (entry.Value.injected) continue;
+                InspectRuntimeDefPath(batch.defType, entry.Key, out _, out bool missingDef, out string reason);
+                if (!RecordUnavailableRuntimeDef(state, batch.defType, entry.Key, missingDef, reason))
+                    state.InjectionFailed = true;
+            }
+        }
+
+        private static IEnumerator<int> FinalizeMemoryDropSteps(MemoryDropApplyState state)
+        {
+            state.FinalizationPhase = 0;
+            using (var before = InjectChangedDefs(state, false)) while (before.MoveNext()) yield return 0;
+            state.FinalizationPhase = 1;
+            using (var after = InjectChangedDefs(state, true)) while (after.MoveNext()) yield return 0;
+            state.FinalizationPhase = 2;
+            foreach (var removal in state.TemporaryDefRestores)
+            {
+                RemoveTemporaryDefRestores(new[] { removal });
+                yield return 0;
+            }
+            state.FinalizationPhase = 3;
+            using (var normalize = NormalizeInjectedDefsSteps(state.Language)) while (normalize.MoveNext()) yield return 0;
+            state.FinalizationPhase = 4;
+        }
+
+        private static bool ContinueMemoryDropFinalization(MemoryDropApplyState state, LoadedLanguage activeLang)
+        {
+            if (state == null || activeLang == null || state.FinalizationPhase >= 4) return false;
+            if (state.FinalizationSteps == null) state.FinalizationSteps = FinalizeMemoryDropSteps(state);
+            var timer = System.Diagnostics.Stopwatch.StartNew();
+            bool more;
+            do
+            {
+                int phase = state.FinalizationPhase;
+                long beforeMs = timer.ElapsedMilliseconds;
+                more = state.FinalizationSteps.MoveNext();
+                long elapsedMs = timer.ElapsedMilliseconds - beforeMs;
+                switch (phase)
+                {
+                    case 0: state.BeforeInjectMs += elapsedMs; break;
+                    case 1: state.AfterInjectMs += elapsedMs; break;
+                    case 2: state.RestoreCleanupMs += elapsedMs; break;
+                    case 3: state.NormalizeMs += elapsedMs; break;
+                }
+            }
+            while (more && timer.ElapsedMilliseconds < 4);
+            timer.Stop();
+            state.FinalizeMs += timer.ElapsedMilliseconds;
+            if (!more)
+            {
+                state.FinalizationSteps.Dispose();
+                state.FinalizationSteps = null;
+            }
+            return more;
+        }
+
+        private static string GetMemoryDropFinalizationPhaseName(int phase)
+        {
+            switch (phase)
+            {
+                case 0: return "finalize-inject-before";
+                case 1: return "finalize-inject-after";
+                case 2: return "finalize-restore-cleanup";
+                case 3: return "finalize-normalize";
+                default: return "finalize-complete";
+            }
+        }
+
+        private static bool ContinuePackageClear(MemoryDropApplyState state, LoadedLanguage activeLang)
+        {
+            if (state.PackageClearApplied) return false;
+            if (state.ClearSteps == null) state.ClearSteps = ApplyPackageClearSteps(state, activeLang);
+            var timer = System.Diagnostics.Stopwatch.StartNew();
+            bool more;
+            do { more = state.ClearSteps.MoveNext(); }
+            while (more && timer.ElapsedMilliseconds < 4);
+            if (!more)
+            {
+                state.ClearSteps.Dispose();
+                state.ClearSteps = null;
+                state.PackageClearApplied = true;
+            }
+            return more;
+        }
+
+        private static IEnumerator<int> ApplyPackageClearSteps(MemoryDropApplyState state, LoadedLanguage activeLang)
+        {
+            if (state == null || state.PackageClearApplied) yield break;
             if (activeLang == null || state.Payload == null || !state.Payload.PackageScoped ||
                 state.Payload.ClearKeysByDefType == null || state.Payload.ClearKeysByDefType.Count == 0)
             {
-                return;
+                yield break;
             }
 
             if (activeLang.keyedReplacements == null)
@@ -777,6 +1063,7 @@ namespace AutoTranslator_Core
             {
                 foreach (string key in keyedKeys)
                 {
+                    yield return 0;
                     if (string.IsNullOrWhiteSpace(key)) continue;
                     if (!RuntimeInjectedKeyedKeys.Remove(key)) continue;
 
@@ -811,31 +1098,34 @@ namespace AutoTranslator_Core
 
                 foreach (string key in pair.Value)
                 {
+                    yield return 0;
                     if (string.IsNullOrWhiteSpace(key)) continue;
-                    string runtimeKey = GetRuntimeDefKey(defType, key);
+                    InspectRuntimeDefPath(defType, key, out string path, out _, out _);
+                    string runtimeKey = GetRuntimeDefKey(defType, path);
                     if (!RuntimeInjectedDefKeys.Remove(runtimeKey)) continue;
 
-                    package.injections.TryGetValue(key, out DefInjectionPackage.DefInjection currentInjection);
+                    package.injections.TryGetValue(path, out DefInjectionPackage.DefInjection currentInjection);
                     if (RuntimeDefBaselines.TryGetValue(runtimeKey, out RuntimeDefBaseline baseline) && baseline.HadInjection)
                     {
-                        package.injections[key] = CreateRuntimeDefInjection(key, baseline.Injection);
+                        package.injections[path] = CreateRuntimeDefInjection(path, baseline.Injection);
                     }
                     else if (currentInjection != null && currentInjection.replacedString != null)
                     {
-                        DefInjectionPackage.DefInjection restoreInjection = CreateRuntimeDefInjection(key, currentInjection.replacedString);
-                        package.injections[key] = restoreInjection;
+                        DefInjectionPackage.DefInjection restoreInjection = CreateRuntimeDefInjection(path, currentInjection.replacedString);
+                        package.injections[path] = restoreInjection;
                         state.TemporaryDefRestores.Add(new RuntimeDefRestoreRemoval
                         {
                             Package = package,
-                            Path = key,
+                            Path = path,
                             Injection = restoreInjection
                         });
                     }
                     else
                     {
-                        package.injections.Remove(key);
+                        package.injections.Remove(path);
                     }
 
+                    QueueChangedDef(state, package, path);
                     RuntimeDefBaselines.Remove(runtimeKey);
                     state.ClearedDefs++;
                     state.NeedsDataInjection = true;
@@ -938,6 +1228,8 @@ namespace AutoTranslator_Core
                 return;
             }
 
+            InvalidateEarlyStartupTranslations();
+            BindRuntimeTranslationLanguage(LanguageDatabase.activeLanguage);
             Interlocked.Increment(ref _memoryDropGeneration);
             lock (_pendingInjectLock)
             {
@@ -949,6 +1241,8 @@ namespace AutoTranslator_Core
             }
             _activeMemoryDropApply = null;
             Interlocked.Exchange(ref _startupFullMemoryDropQueued, 0);
+            lock (_pendingInjectLock) _memoryDropCycleSucceeded = false;
+            CompleteMemoryDropWaitersIfIdle();
 
             LoadedLanguage activeLang = LanguageDatabase.activeLanguage;
             if (activeLang == null)
@@ -1027,7 +1321,7 @@ namespace AutoTranslator_Core
                 activeLang.InjectIntoData_BeforeImpliedDefs();
                 activeLang.InjectIntoData_AfterImpliedDefs();
                 RemoveTemporaryDefRestores(temporaryRemovals);
-                NormalizeInjectedDefs();
+                NormalizeInjectedDefs(activeLang);
             }
 
             RuntimeKeyedBaselines.Clear();
@@ -1052,6 +1346,57 @@ namespace AutoTranslator_Core
             }
         }
 
+        private static LoadedLanguage _runtimeTranslationLanguage;
+
+        private static void BindRuntimeTranslationLanguage(LoadedLanguage language)
+        {
+            var oldApply = _activeMemoryDropApply;
+            if (oldApply != null && oldApply.Payload.PreparationGeneration != Volatile.Read(ref _memoryDropGeneration))
+            {
+                oldApply.ClearSteps?.Dispose();
+                oldApply.FinalizationSteps?.Dispose();
+                _activeMemoryDropApply = null;
+            }
+            if (ReferenceEquals(_runtimeTranslationLanguage, language)) return;
+            _runtimeTranslationLanguage = language;
+            _earlyDefsToNormalize = null;
+            RuntimeKeyedBaselines.Clear();
+            RuntimeInjectedKeyedKeys.Clear();
+            RuntimeDefBaselines.Clear();
+            RuntimeInjectedDefKeys.Clear();
+            ResetMemoryDropStamps();
+            lock (_staticTranslationRefreshLock)
+            {
+                _staticTranslationRefreshGeneration++;
+                _staticTranslationAssemblyScanQueue = null;
+                _staticTranslationRefreshQueue = null;
+                _staticTranslationTargetHints.Clear();
+                _staticTranslationSourceHints.Clear();
+                _staticTranslationTargetLookup.Clear();
+                _staticTranslationSourceLookup.Clear();
+            }
+        }
+
+        private static void DiscardMemoryDropForClearedPlayData()
+        {
+            List<TaskCompletionSource<bool>> oldWaiters;
+            lock (_pendingInjectLock)
+            {
+                Interlocked.Increment(ref _memoryDropGeneration);
+                _pendingMemoryDropPayload = null;
+                _pendingMemoryDrop = false;
+                _pendingKeyedMemoryDrop = false;
+                _pendingMemoryDropPackageIds.Clear();
+                _pendingMemoryDropClearKeysByPackage.Clear();
+                _pendingStaticCachedTranslationRefresh = false;
+                oldWaiters = new List<TaskCompletionSource<bool>>(_memoryDropCompletionWaiters);
+                _memoryDropCompletionWaiters.Clear();
+                _memoryDropCycleSucceeded = true;
+            }
+            ResetMemoryDropStamps();
+            foreach (var waiter in oldWaiters) waiter.TrySetResult(false);
+        }
+
         private static bool ApplyKeyedBatch(MemoryDropApplyState state, LoadedLanguage activeLang)
         {
             if (state == null || activeLang == null || state.KeyedEntries == null) return false;
@@ -1062,7 +1407,8 @@ namespace AutoTranslator_Core
             }
 
             int remaining = MemoryDropKeyedApplyBudget;
-            while (state.KeyedIndex < state.KeyedEntries.Count && remaining-- > 0)
+            var sliceTimer = System.Diagnostics.Stopwatch.StartNew();
+            while (state.KeyedIndex < state.KeyedEntries.Count && remaining-- > 0 && sliceTimer.ElapsedMilliseconds < 4)
             {
                 var kvp = state.KeyedEntries[state.KeyedIndex++];
 
@@ -1090,7 +1436,8 @@ namespace AutoTranslator_Core
             if (state == null || activeLang == null || state.Payload == null || state.Payload.DefsByType == null) return false;
 
             int remaining = MemoryDropDefApplyBudget;
-            while (state.DefTypeIndex < state.Payload.DefsByType.Count && remaining > 0)
+            var sliceTimer = System.Diagnostics.Stopwatch.StartNew();
+            while (state.DefTypeIndex < state.Payload.DefsByType.Count && remaining > 0 && sliceTimer.ElapsedMilliseconds < 4)
             {
                 if (state.CurrentDefEntries == null)
                 {
@@ -1098,6 +1445,9 @@ namespace AutoTranslator_Core
                     Type defType = GenTypes.GetTypeInAnyAssembly(typePayload.DefTypeName);
                     if (defType == null)
                     {
+                        state.UnavailableDefs += typePayload.Data.Count;
+                        if (state.FirstUnavailableDef == null)
+                            state.FirstUnavailableDef = typePayload.DefTypeName + "（定义类型未加载）";
                         state.DefTypeIndex++;
                         continue;
                     }
@@ -1111,28 +1461,44 @@ namespace AutoTranslator_Core
 
                     state.CurrentPackage = package;
                     state.CurrentDefType = defType;
-                    state.CurrentDefEntries = typePayload.Data != null
-                        ? typePayload.Data.ToList()
-                        : new List<KeyValuePair<string, string>>();
+                    bool quest = QuestTranslationPath.IsQuestDefType(typePayload.DefTypeName);
+                    state.CurrentQuestTextPaths = quest ? new HashSet<string>(StringComparer.OrdinalIgnoreCase) : null;
+                    state.CurrentDefEntries = quest
+                        ? typePayload.Data.OrderByDescending(entry => QuestTranslationPath.HasSlateRefSuffix(entry.Key)).ToList()
+                        : typePayload.Data.ToList();
                     state.CurrentDefEntryIndex = 0;
                 }
 
-                while (state.CurrentDefEntryIndex < state.CurrentDefEntries.Count && remaining-- > 0)
+                while (state.CurrentDefEntryIndex < state.CurrentDefEntries.Count && remaining-- > 0 && sliceTimer.ElapsedMilliseconds < 4)
                 {
                     var kvp = state.CurrentDefEntries[state.CurrentDefEntryIndex++];
-                    if (IsUnsafeRuntimeDefInjectionPath(kvp.Key))
+                    if (IsUnsafeRuntimeDefInjectionPath(kvp.Key) || TranslationPolicyClassifier.IsDefReferencePath(kvp.Key))
                     {
                         state.RejectedDefs++;
                         continue;
                     }
 
-                    RememberRuntimeDefBaseline(state.CurrentDefType, state.CurrentPackage, kvp.Key);
-                    state.CurrentPackage.injections[kvp.Key] = new DefInjectionPackage.DefInjection
+                    // Most entries were already applied during the early language pass.
+                    if (state.CurrentQuestTextPaths == null &&
+                        state.CurrentPackage.injections.TryGetValue(kvp.Key, out var applied) && applied.injected &&
+                        string.Equals(applied.injection, kvp.Value, StringComparison.Ordinal)) continue;
+
+                    InspectRuntimeDefPath(state.CurrentDefType, kvp.Key, out string path,
+                        out bool missingDef, out string missingPathReason);
+                    if (RecordUnavailableRuntimeDef(state, state.CurrentDefType, kvp.Key, missingDef, missingPathReason))
+                        continue;
+                    if (state.CurrentQuestTextPaths != null && QuestTranslationPath.HasSlateRefSuffix(path) &&
+                        !state.CurrentQuestTextPaths.Add(path)) continue;
+                    if (state.CurrentPackage.injections.TryGetValue(path, out var existing) && existing.injected &&
+                        string.Equals(existing.injection, kvp.Value, StringComparison.Ordinal)) continue;
+                    RememberRuntimeDefBaseline(state.CurrentDefType, state.CurrentPackage, path);
+                    state.CurrentPackage.injections[path] = new DefInjectionPackage.DefInjection
                     {
-                        path = kvp.Key,
+                        path = path,
                         injection = kvp.Value
                     };
-                    RuntimeInjectedDefKeys.Add(GetRuntimeDefKey(state.CurrentDefType, kvp.Key));
+                    QueueChangedDef(state, state.CurrentPackage, path);
+                    RuntimeInjectedDefKeys.Add(GetRuntimeDefKey(state.CurrentDefType, path));
                     state.InjectedDefs++;
                     state.NeedsDataInjection = true;
                 }
@@ -1141,6 +1507,7 @@ namespace AutoTranslator_Core
                 {
                     state.CurrentPackage = null;
                     state.CurrentDefType = null;
+                    state.CurrentQuestTextPaths = null;
                     state.CurrentDefEntries = null;
                     state.CurrentDefEntryIndex = 0;
                     state.DefTypeIndex++;
@@ -1150,28 +1517,218 @@ namespace AutoTranslator_Core
             return state.DefTypeIndex < state.Payload.DefsByType.Count || state.CurrentDefEntries != null;
         }
 
+        private static void ReportUnavailableRuntimeDefs(MemoryDropApplyState state)
+        {
+            if (state.UnavailableDefs > 0)
+                AutoTranslatorSettings.AddWarningLog(
+                    "本次跳过 " + state.UnavailableDefs + " 条当前游戏没有对应内容的 Def 译文，文件已保留；首条：" +
+                    state.FirstUnavailableDef);
+            if (state.UnavailableDefPaths > 0)
+                AutoTranslatorSettings.AddWarningLog(
+                    "本次跳过 " + state.UnavailableDefPaths +
+                    " 条找不到对应文字的 Def 译文，文件已保留；其他译文继续加载。详情：" +
+                    string.Join("；", state.UnavailableDefPathExamples));
+        }
+
+        private static bool RecordUnavailableRuntimeDef(
+            MemoryDropApplyState state, Type defType, string key, bool missingDef, string reason)
+        {
+            if (missingDef)
+            {
+                state.UnavailableDefs++;
+                if (state.FirstUnavailableDef == null) state.FirstUnavailableDef = defType.Name + "/" + key;
+                return true;
+            }
+            if (reason == null) return false;
+            state.UnavailableDefPaths++;
+            string detail = defType.Name + "/" + key + "：" + reason;
+            if (state.UnavailableDefPathExamples.Count < 3)
+                state.UnavailableDefPathExamples.Add(detail);
+            AutoTranslatorSettings.AddDebugLog("XML 跳过找不到对应文字的路径：" + detail);
+            return true;
+        }
+
+        internal static string GetQuestTranslationOutputPath(string path)
+        {
+            InspectRuntimeDefPath(typeof(QuestScriptDef), path, out string resolvedPath, out _, out _);
+            return QuestTranslationPath.HasSlateRefSuffix(resolvedPath)
+                ? QuestTranslationPath.LegacyKey(path) + QuestTranslationPath.Suffix
+                : path;
+        }
+
+        private static void InspectRuntimeDefPath(Type defType, string path, out string resolvedPath,
+            out bool missingDef, out string reason)
+        {
+            resolvedPath = path;
+            missingDef = false;
+            reason = null;
+            try
+            {
+                bool quest = defType == typeof(QuestScriptDef);
+                bool explicitSlateRef = quest && QuestTranslationPath.HasSlateRefSuffix(path);
+                string lookupPath = TKeySystem.TryGetNormalizedPath(path, out string normalizedPath) ? normalizedPath : path;
+                string[] parts = (lookupPath ?? string.Empty).Split('.');
+                if (parts.Length < 2 || parts.Any(string.IsNullOrWhiteSpace)) return;
+                string defName = BackCompatibility.BackCompatibleDefName(defType, parts[0], true, null);
+                object target = GenDefDatabase.GetDefSilentFail(defType, parts[0], false);
+                if (target == null && !string.Equals(parts[0], defName, StringComparison.Ordinal))
+                {
+                    target = GenDefDatabase.GetDefSilentFail(defType, defName, false);
+                    if (target != null)
+                    {
+                        parts[0] = defName;
+                        lookupPath = string.Join(".", parts);
+                        resolvedPath = lookupPath;
+                    }
+                }
+                if (target == null)
+                {
+                    missingDef = true;
+                    return;
+                }
+                if (explicitSlateRef) resolvedPath = lookupPath;
+                const BindingFlags fields = BindingFlags.Instance | BindingFlags.Static |
+                    BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.IgnoreCase;
+                FieldInfo listField = null;
+                for (int i = 1; i < parts.Length; i++)
+                {
+                    if (target == null)
+                    {
+                        reason = "路径中的 " + parts[i - 1] + " 为空";
+                        return;
+                    }
+                    string segment = parts[i];
+                    bool numericIndex = int.TryParse(segment, out int index);
+                    Type targetType = target.GetType();
+                    if (!numericIndex)
+                    {
+                        // Match DefInjectionPackage.GetFieldNamed, including LoadAlias.
+                        FieldInfo field = targetType.GetField(segment, fields) ?? targetType.GetFields(fields)
+                            .FirstOrDefault(candidate => candidate.GetCustomAttributes(typeof(LoadAliasAttribute), false)
+                                .Cast<LoadAliasAttribute>().Any(alias => alias.alias == segment));
+                        if (field != null)
+                        {
+                            if (TranslationPolicyClassifier.IsDefReferenceField(field.Name))
+                            {
+                                reason = "字段 " + field.Name + " 保存 Def 引用";
+                                return;
+                            }
+                            if (i == parts.Length - 1)
+                            {
+                                if (quest && (field.FieldType == typeof(SlateRef<string>) ||
+                                              field.FieldType == typeof(SlateRef<TaggedString>)) &&
+                                    !field.IsDefined(typeof(NoTranslateAttribute), true) &&
+                                    !field.IsDefined(typeof(UnsavedAttribute), true))
+                                {
+                                    resolvedPath = lookupPath + QuestTranslationPath.Suffix;
+                                }
+                                else if (typeof(IList).IsAssignableFrom(field.FieldType))
+                                {
+                                    reason = "字段 " + segment + " 是列表，译文未指定其中的条目";
+                                }
+                                return;
+                            }
+                            listField = field;
+                            target = field.GetValue(target);
+                            continue;
+                        }
+                    }
+                    if (target is IList list)
+                    {
+                        if (!numericIndex)
+                        {
+                            string handle = segment;
+                            int handleIndex = -1;
+                            int separator = segment.IndexOf('-');
+                            if (separator >= 0)
+                            {
+                                handle = segment.Substring(0, separator);
+                                if (!int.TryParse(segment.Substring(separator + 1), out handleIndex)) return;
+                            }
+                            try
+                            {
+                                index = TranslationHandleUtility.GetElementIndexByHandle(list, handle, handleIndex);
+                            }
+                            catch (InvalidOperationException ex) when (
+                                ex.Message == $"None of the list elements have a handle named {handle}." ||
+                                (ex.Message.StartsWith(
+                                    $"Tried to access handle {handle}[{Math.Max(0, handleIndex)}], but there are only ",
+                                    StringComparison.Ordinal) &&
+                                 ex.Message.EndsWith(" handles matching this name.", StringComparison.Ordinal)))
+                            {
+                                // Verse throws for a missing name or occurrence instead of returning an index.
+                                index = -1;
+                            }
+                        }
+                        if (index < 0 || index >= list.Count)
+                        {
+                            if (i == parts.Length - 1 && numericIndex && index >= 0 &&
+                                target is IList<string> &&
+                                listField?.IsDefined(typeof(TranslationCanChangeCountAttribute), true) == true)
+                                return;
+                            reason = numericIndex
+                                ? "当前列表没有第 " + segment + " 项（从 0 开始）"
+                                : "当前列表没有名为 " + segment + " 的条目";
+                            return;
+                        }
+                        if (i == parts.Length - 1) return;
+                        target = list[index];
+                        listField = null;
+                        continue;
+                    }
+                    // Other custom indexers remain the game's responsibility.
+                    if (numericIndex || targetType.GetProperty("Count") != null) return;
+                    reason = "字段 " + segment + " 在 " + targetType.FullName + " 中不存在";
+                    return;
+                }
+            }
+            catch
+            {
+                // An inspection failure is not proof that a target is absent.
+                // Keep the normal injection and its error reporting in that case.
+            }
+        }
+
         private static void FinishMemoryDropApply(MemoryDropApplyState state, bool success)
         {
             if (state == null) return;
+            success = success && !state.InjectionFailed;
+            state.FinalizationSteps?.Dispose();
+            state.ClearSteps?.Dispose();
 
             try
             {
-                if (success && !state.Payload.KeyedOnly && state.NeedsDataInjection)
+                if (!success)
                 {
-                    LoadedLanguage activeLang = LanguageDatabase.activeLanguage;
-                    if (activeLang != null)
+                    lock (_pendingInjectLock) _memoryDropCycleSucceeded = false;
+                    try
                     {
-                        activeLang.InjectIntoData_BeforeImpliedDefs();
-                        activeLang.InjectIntoData_AfterImpliedDefs();
                         RemoveTemporaryDefRestores(state.TemporaryDefRestores);
-                        NormalizeInjectedDefs();
                     }
+                    catch (Exception cleanupEx)
+                    {
+                        AutoTranslatorSettings.AddWarningLog(
+                            "Memory Drop 失败后的临时恢复项清理失败：" + cleanupEx.Message);
+                    }
+                }
+                if (success && state.FinalizeMs >= 50L)
+                {
+                    string timingDetail = "Memory Drop 最终 Def 注入耗时 " + state.FinalizeMs +
+                        " ms；注入 Def=" + state.InjectedDefs +
+                        "；Def 类型=" + (state.Payload.DefsByType?.Count ?? 0) +
+                        "；分段 ms=注入前 " + state.BeforeInjectMs +
+                        " / 注入后 " + state.AfterInjectMs +
+                        " / 恢复清理 " + state.RestoreCleanupMs +
+                        " / 规范化 " + state.NormalizeMs;
+                    // Total work across multiple frames is not a single-frame stall.
+                    AutoTranslatorSettings.AddDebugLog(timingDetail);
                 }
 
                 if (state.RejectedDefs > 0)
                 {
                     Log.Warning($"[AutoTranslationCore] Blocked {state.RejectedDefs} unsafe DefInjected entries during memory injection.");
                 }
+                ReportUnavailableRuntimeDefs(state);
 
                 if (success && (state.InjectedKeyed > 0 || state.InjectedDefs > 0 || state.ClearedKeyed > 0 || state.ClearedDefs > 0))
                 {
@@ -1203,6 +1760,8 @@ namespace AutoTranslator_Core
                 }
                 else if (success && !state.Payload.KeyedOnly && !state.Payload.PackageScoped)
                 {
+                    if (state.FinalizationPhase >= 4 && ReferenceEquals(_earlyDefsToNormalize, state.Language))
+                        _earlyDefsToNormalize = null;
                     MarkFullMemoryDropStamp(state.Payload.LangRoot, state.Payload.TargetFolder);
                 }
             }
@@ -1212,6 +1771,16 @@ namespace AutoTranslator_Core
                 if (!state.Payload.KeyedOnly)
                 {
                     AutoTranslatorPerf.RecordMemoryDrop(state.Timer != null ? state.Timer.ElapsedMilliseconds : 0, state.InjectedKeyed, state.InjectedDefs);
+                    AutoTranslatorSettings.AddLog(
+                        "⏱ Memory Drop 完成：总耗时 " + (state.Timer?.ElapsedMilliseconds ?? 0L) +
+                        " ms；主线程分片=" + state.ApplySlices +
+                        "；最慢分片=" + state.MaxApplySliceMs +
+                        " ms；最终注入=" + state.FinalizeMs +
+                        " ms；Keyed=" + state.InjectedKeyed +
+                        "；Def=" + state.InjectedDefs +
+                        "；暂不适用 Def=" + state.UnavailableDefs +
+                        "；暂不适用字段路径=" + state.UnavailableDefPaths +
+                        "；成功=" + (success ? "是" : "否"));
                 }
 
                 if (ReferenceEquals(_activeMemoryDropApply, state))
@@ -1220,56 +1789,99 @@ namespace AutoTranslator_Core
                 }
                 Interlocked.Exchange(ref _startupFullMemoryDropQueued, 0);
                 StartMemoryDropPreparationIfNeeded();
+                CompleteMemoryDropWaitersIfIdle();
             }
         }
 
-        private static void ApplyMemoryDropPayloadImmediate(MemoryDropPayload payload, System.Diagnostics.Stopwatch timer)
+        private static void CompleteMemoryDropWaitersIfIdle()
         {
-            if (payload == null) return;
-            if (LanguageDatabase.activeLanguage == null || AutoTranslatorMod.Settings == null) return;
-
-            var state = new MemoryDropApplyState
+            List<TaskCompletionSource<bool>> waiters = null;
+            bool success = true;
+            lock (_pendingInjectLock)
             {
-                Payload = payload,
-                Timer = timer ?? System.Diagnostics.Stopwatch.StartNew(),
-                KeyedEntries = payload.Keyed != null
-                    ? payload.Keyed.ToList()
-                    : new List<KeyValuePair<string, string>>()
-            };
-
-            LoadedLanguage activeLang = LanguageDatabase.activeLanguage;
-            while (ApplyKeyedBatch(state, activeLang)) { }
-            while (!payload.KeyedOnly && ApplyDefBatch(state, activeLang)) { }
-            FinishMemoryDropApply(state, true);
+                bool idle = Interlocked.CompareExchange(ref _memoryDropPrepareRunning, 0, 0) == 0 &&
+                            !_pendingMemoryDrop && !_pendingKeyedMemoryDrop &&
+                            _pendingMemoryDropPackageIds.Count == 0 &&
+                            _pendingMemoryDropPayload == null && _activeMemoryDropApply == null;
+                if (!idle || _memoryDropCompletionWaiters.Count == 0) return;
+                waiters = new List<TaskCompletionSource<bool>>(_memoryDropCompletionWaiters);
+                _memoryDropCompletionWaiters.Clear();
+                success = _memoryDropCycleSucceeded;
+                _memoryDropCycleSucceeded = true;
+            }
+            foreach (TaskCompletionSource<bool> waiter in waiters) waiter.TrySetResult(success);
         }
 
-        private static void NormalizeInjectedDefs()
+        private static void NormalizeInjectedDefs(LoadedLanguage language)
         {
-            foreach (var recipe in DefDatabase<RecipeDef>.AllDefsListForReading)
+            using (var steps = NormalizeInjectedDefsSteps(language)) while (steps.MoveNext()) { }
+        }
+
+        private static IEnumerator<int> CollectAppliedDefTranslationPaths(
+            LoadedLanguage language, Type defType, HashSet<string> paths)
+        {
+            var package = language?.defInjections?.FirstOrDefault(item => item.defType == defType);
+            if (package?.injections == null) yield break;
+
+            int inspected = 0;
+            // Other loading work can change the live collections between frames.
+            foreach (var entry in package.injections.ToArray())
             {
-                NormalizeAutoGeneratedRecipeText(recipe);
+                var translation = entry.Value;
+                if (translation.injected && !translation.isPlaceholder && !string.IsNullOrWhiteSpace(translation.injection))
+                {
+                    // Use the path resolved by the game so translation aliases protect the actual field.
+                    paths.Add(string.IsNullOrEmpty(translation.normalizedPath) ? entry.Key : translation.normalizedPath);
+                }
+                if (++inspected % 64 == 0) yield return 0;
+            }
+        }
+
+        private static IEnumerator<int> NormalizeInjectedDefsSteps(LoadedLanguage language)
+        {
+            var translatedRecipeFields = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            using (var paths = CollectAppliedDefTranslationPaths(language, typeof(RecipeDef), translatedRecipeFields))
+                while (paths.MoveNext()) yield return 0;
+            foreach (var recipe in DefDatabase<RecipeDef>.AllDefsListForReading.ToArray())
+            {
+                NormalizeAutoGeneratedRecipeText(recipe, translatedRecipeFields);
+                yield return 0;
             }
 
-            foreach (var thingDef in DefDatabase<ThingDef>.AllDefsListForReading)
+            var translatedThingFields = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            using (var paths = CollectAppliedDefTranslationPaths(language, typeof(ThingDef), translatedThingFields))
+                while (paths.MoveNext()) yield return 0;
+            foreach (var thingDef in DefDatabase<ThingDef>.AllDefsListForReading.ToArray())
             {
-                NormalizeThingDescriptionLead(thingDef);
+                yield return 0;
+                if (!translatedThingFields.Contains(thingDef.defName + ".description"))
+                    NormalizeThingDescriptionLead(thingDef);
 
                 if (thingDef.race != null && !string.IsNullOrEmpty(thingDef.label))
                 {
 
-                    if (thingDef.race.corpseDef != null && thingDef.race.corpseDef.defName == "Corpse_" + thingDef.defName)
+                    if (thingDef.race.corpseDef != null &&
+                        thingDef.race.corpseDef.defName == "Corpse_" + thingDef.defName &&
+                        !translatedThingFields.Contains(thingDef.race.corpseDef.defName + ".label"))
                     {
                         thingDef.race.corpseDef.label = "CorpseLabel".Translate(thingDef.label).Resolve();
                     }
 
 
-                    if (thingDef.race.meatDef != null && thingDef.race.meatDef.defName == "Meat_" + thingDef.defName)
+                    // RimWorld derives the meat name from the race only when no explicit meat label is defined.
+                    if (thingDef.race.meatDef != null &&
+                        thingDef.race.meatDef.defName == "Meat_" + thingDef.defName &&
+                        string.IsNullOrEmpty(thingDef.race.meatLabel) &&
+                        !translatedThingFields.Contains(thingDef.race.meatDef.defName + ".label"))
                     {
                         thingDef.race.meatDef.label = "MeatLabel".Translate(thingDef.label).Resolve();
                     }
 
 
-                    if (thingDef.race.leatherDef != null && !string.IsNullOrEmpty(thingDef.race.leatherDef.label) && thingDef.race.leatherDef.defName == "Leather_" + thingDef.defName)
+                    if (thingDef.race.leatherDef != null &&
+                        !string.IsNullOrEmpty(thingDef.race.leatherDef.label) &&
+                        thingDef.race.leatherDef.defName == "Leather_" + thingDef.defName &&
+                        !translatedThingFields.Contains(thingDef.race.leatherDef.defName + ".label"))
                     {
                         string engName = thingDef.defName;
                         if (thingDef.race.leatherDef.label.IndexOf(engName, StringComparison.OrdinalIgnoreCase) >= 0)
@@ -1301,39 +1913,27 @@ namespace AutoTranslator_Core
 
         private static void MemoryDrop_InjectNow(bool keyedOnly)
         {
-            System.Diagnostics.Stopwatch timer = System.Diagnostics.Stopwatch.StartNew();
-            try
-            {
-                MemoryDropPayload payload = BuildMemoryDropPayload(keyedOnly);
-                if (payload == null) return;
-                ApplyMemoryDropPayloadImmediate(payload, timer);
-                timer = null;
-            }
-            catch (Exception ex)
-            {
-
-                AutoTranslatorSettings.AddErrorLog("❌ " + AutoTranslatorAPI.TranslateText("ATC_LogError_MemoryDropFailed", ex.Message));
-                Log.Error($"[AutoTranslationCore] Memory Drop Failed: {ex.Message}");
-            }
-            finally
-            {
-                timer?.Stop();
-            }
+            // Compatibility entry points share the background preparation and
+            // framed application pipeline rather than injecting synchronously.
+            QueueMemoryDropPreparation(keyedOnly, !keyedOnly);
         }
 
         // 這個方法負責清除 Global翻譯Database 資料。
         // EN: This method clears global translation database.
-        private static void NormalizeAutoGeneratedRecipeText(RecipeDef recipe)
+        private static void NormalizeAutoGeneratedRecipeText(RecipeDef recipe, HashSet<string> translatedFields)
         {
             if (recipe == null || recipe.products == null || recipe.products.Count == 0) return;
+
+            bool normalizeLabel = !translatedFields.Contains(recipe.defName + ".label") &&
+                ShouldNormalizeAutoGeneratedRecipeLabel(recipe);
+            bool normalizeJobString = !translatedFields.Contains(recipe.defName + ".jobString") &&
+                ShouldNormalizeAutoGeneratedRecipeJobString(recipe);
+            if (!normalizeLabel && !normalizeJobString) return;
 
             ThingDef productDef = recipe.products[0].thingDef;
             if (productDef == null || string.IsNullOrWhiteSpace(productDef.label)) return;
             string translatedProductLabel = ResolveTranslatedRecipeProductLabel(productDef);
             if (string.IsNullOrWhiteSpace(translatedProductLabel)) return;
-            bool normalizeLabel = ShouldNormalizeAutoGeneratedRecipeLabel(recipe);
-            bool normalizeJobString = ShouldNormalizeAutoGeneratedRecipeJobString(recipe);
-            if (!normalizeLabel && !normalizeJobString) return;
 
             string verb = GetRecipeVerb(recipe);
             if (string.IsNullOrWhiteSpace(verb)) return;

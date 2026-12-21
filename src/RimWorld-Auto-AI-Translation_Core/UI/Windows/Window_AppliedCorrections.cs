@@ -147,43 +147,49 @@ namespace AutoTranslator_Core
                 ? "ATC_Corrections_UnknownContributor".Translate().ToString()
                 : correction.ContributorName;
             string entry = $"{correction.EntryType ?? correction.ScopeType} / {correction.EntryKey}";
+            string applyLabel = applied ? "ATC_Corrections_RemoveBtn".Translate().ToString()
+                : "ATC_Corrections_ApplyBtn".Translate().ToString();
+            string sourceLabel = "ATC_Corrections_SourceBtn".Translate();
+            float actionsWidth = Mathf.Min(inner.width * 0.38f,
+                Mathf.Max(WorkflowUiStyle.ButtonWidth(applyLabel), WorkflowUiStyle.ButtonWidth(sourceLabel)));
+            float textWidth = inner.width - actionsWidth - 12f;
 
             Text.Font = GameFont.Small;
-            Text.WordWrap = false;
-            Widgets.Label(new Rect(inner.x, inner.y, inner.width - 210f, 22f), entry);
+            WorkflowUiStyle.SingleLineLabel(new Rect(inner.x, inner.y, textWidth, 22f), entry, GameFont.Small);
             Text.Font = GameFont.Tiny;
             GUI.color = new Color(0.78f, 0.78f, 0.78f);
-            Widgets.Label(new Rect(inner.x, inner.y + 22f, inner.width - 210f, 20f),
-                "ATC_Corrections_Byline".Translate(contributor, FormatDate(correction.AppliedAt ?? correction.UpdatedAt ?? correction.CreatedAt)));
+            WorkflowUiStyle.SingleLineLabel(new Rect(inner.x, inner.y + 22f, textWidth, 20f),
+                "ATC_Corrections_Byline".Translate(contributor, FormatDate(correction.AppliedAt ?? correction.UpdatedAt ?? correction.CreatedAt)),
+                GameFont.Tiny);
             GUI.color = Color.white;
-            Text.WordWrap = true;
 
-            float columnGap = 10f;
-            float columnWidth = (inner.width - 210f - columnGap) / 2f;
+            const float columnGap = 10f;
+            float columnWidth = (textWidth - columnGap) / 2f;
             Rect currentRect = new Rect(inner.x, inner.y + 48f, columnWidth, 44f);
             Rect proposedRect = new Rect(inner.x + columnWidth + columnGap, inner.y + 48f, columnWidth, 44f);
             DrawTextBox(currentRect, "ATC_Correction_CurrentLabel".Translate().ToString(), correction.CurrentTranslation);
             DrawTextBox(proposedRect, "ATC_Correction_ProposedLabel".Translate().ToString(), correction.ProposedTranslation);
 
-            Rect reasonRect = new Rect(inner.x, inner.y + 102f, inner.width - 210f, 64f);
+            Rect reasonRect = new Rect(inner.x, inner.y + 102f, textWidth, 64f);
             DrawTextBox(reasonRect, "ATC_Correction_ReasonLabel".Translate().ToString(), correction.Reason);
 
-            Rect applyBtn = new Rect(inner.xMax - 190f, inner.y + 16f, 180f, 34f);
-            GUI.color = applied ? new Color(1f, 0.65f, 0.45f) : new Color(0.45f, 1f, 0.55f);
-            if (Widgets.ButtonText(applyBtn, applied ? "ATC_Corrections_RemoveBtn".Translate().ToString() : "ATC_Corrections_ApplyBtn".Translate().ToString()))
+            Rect applyBtn = new Rect(inner.xMax - actionsWidth, inner.y + 16f, actionsWidth, 34f);
+            if (WorkflowUiStyle.Button(
+                    applyBtn,
+                    applyLabel,
+                    applied ? WorkflowButtonStyle.Stop : WorkflowButtonStyle.Primary,
+                    !AutoTranslatorSettings.IsRunning))
             {
                 if (applied) RemoveCorrection(correction);
                 else ApplyCorrection(correction);
             }
-            GUI.color = Color.white;
-
-            Rect sourceBtn = new Rect(inner.xMax - 190f, inner.y + 58f, 180f, 30f);
-            if (Widgets.ButtonText(sourceBtn, "ATC_Corrections_SourceBtn".Translate()))
+            Rect sourceBtn = new Rect(applyBtn.x, inner.y + 58f, actionsWidth, 30f);
+            if (WorkflowUiStyle.Button(sourceBtn, sourceLabel, WorkflowButtonStyle.Quiet))
             {
-                Find.WindowStack.Add(new Dialog_MessageBox(correction.SourceText ?? ""));
+                Find.WindowStack.Add(new Window_AtcDialog(correction.SourceText ?? ""));
             }
 
-            Rect statusRect = new Rect(inner.xMax - 190f, inner.y + 104f, 180f, 24f);
+            Rect statusRect = new Rect(applyBtn.x, inner.y + 104f, actionsWidth, 24f);
             GUI.color = applied ? new Color(0.55f, 1f, 0.55f) : Color.gray;
             Text.Anchor = TextAnchor.MiddleCenter;
             Widgets.Label(statusRect, applied ? "ATC_Corrections_Applied".Translate().ToString() : "ATC_Corrections_NotApplied".Translate().ToString());
@@ -235,12 +241,14 @@ namespace AutoTranslator_Core
         private void DrawBottomButtons(Rect inRect)
         {
             float y = inRect.height - 38f;
-            if (Widgets.ButtonText(new Rect(0f, y, 130f, 34f), "ATC_Corrections_RefreshBtn".Translate()))
+            if (WorkflowUiStyle.Button(new Rect(0f, y, 130f, 34f),
+                    "ATC_Corrections_RefreshBtn".Translate(), WorkflowButtonStyle.Quiet, !_isLoading))
             {
                 LoadCorrections();
             }
 
-            if (Widgets.ButtonText(new Rect(inRect.width - 130f, y, 130f, 34f), "ATC_ContactAuthor_Close".Translate()))
+            if (WorkflowUiStyle.Button(new Rect(inRect.width - 130f, y, 130f, 34f),
+                    "ATC_ContactAuthor_Close".Translate(), WorkflowButtonStyle.Quiet))
             {
                 Close();
             }

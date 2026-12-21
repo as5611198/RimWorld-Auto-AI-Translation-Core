@@ -11,6 +11,9 @@
 *.sln.docstates
 *.env
 
+# Local RimWorld game files used for building and packaging.
+/app_294100/
+
 # User-specific files (MonoDevelop/Xamarin Studio)
 *.userprefs
 
@@ -18,10 +21,21 @@
 mono_crash.*
 
 # Build results
+*.dll
+*.exe
+*.so
+*.dylib
 [Dd]ebug/
 [Dd]ebugPublic/
 [Rr]elease/
 [Rr]eleases/
+
+# Documentation release notes are source files, not build outputs.
+!docs/releases/
+!docs/releases/**
+
+# One-off volunteer test handout generated for the 2026-08-13 test package.
+docs/testing/AI_TranslationCore_V4_志愿者测试版使用说明_20260813.md
 
 [Dd]ebug/x64/
 [Dd]ebugPublic/x64/
@@ -427,3 +441,7 @@ FodyWeavers.xsd
 *.msix
 *.msm
 *.msp
+
+# Local Roslyn fallback output used when a machine has the .NET runtime but no SDK.
+tests/.manual-build-audit/
+tests/.manual-build-current/
