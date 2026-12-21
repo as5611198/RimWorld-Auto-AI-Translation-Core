@@ -1,0 +1,10 @@
+Player2 本地客户端的 Game Client ID 怎么填
+
+Game Client ID 是 Player2 给游戏项目分配的编号。各自在自己的账号下建项目，就各自填自己的项目 ID。
+
+1. 用自己的 Player2 账号登录网页开发者后台。
+   https://player2.game/profile/developer
+2. 还没有项目时，先创建并保存一个游戏草稿。随后在自己的项目名称旁复制 Game Client ID，草稿阶段就可以取到。
+3. 回到 RimWorld，打开「AI 智能汉化网络 → 设置 → 大模型配置」，在「供应商」选「Player2 本地客户端」，把 ID 粘贴到「Game Client ID」。
+4. 打开并登录 Player2 桌面客户端，选好模型并保持它运行。使用默认端口时，Mod 里的 Base URL 可以留空。填完点「测试连接」。
+

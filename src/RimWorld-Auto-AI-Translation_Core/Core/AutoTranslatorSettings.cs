@@ -74,9 +74,10 @@ namespace AutoTranslator_Core
         public long PolicyAgentMaxEstimatedTokensPerRun = 200000L;
         public int PolicyAgentMaxCallsPerMod = 20;
         public int PolicyAgentMaxRetriesPerRequest = 0;
+        internal const long MinimumTranslationBudgetTokens = 100000L;
+        internal const long MaximumTranslationBudgetTokens = 10000000L;
         public bool EnableTranslationUsageBudget = true;
-        public long TranslationBudgetSourceCharactersPerRun = 5000000L;
-        public long TranslationBudgetEstimatedTokensPerRun = (5000000L * 5L + 8L) / 9L;
+        public long TranslationBudgetTokensPerRun = MaximumTranslationBudgetTokens;
         public List<ApiKeyConfig> ApiConfigs = new List<ApiKeyConfig>();
         // Settings chapters are collapsed by default and remember the user's choices.
         public bool SettingsGeneralExpanded = false;
@@ -951,17 +952,12 @@ namespace AutoTranslator_Core
             PolicyAgentMaxRetriesPerRequest = 0;
             Scribe_Values.Look(ref EnableTranslationUsageBudget, "EnableTranslationUsageBudget", true);
             Scribe_Values.Look(
-                ref TranslationBudgetSourceCharactersPerRun,
-                "TranslationBudgetSourceCharactersPerRun",
-                5000000L);
-            TranslationBudgetSourceCharactersPerRun = Math.Min(
-                100000000L,
-                Math.Max(1000L, TranslationBudgetSourceCharactersPerRun));
-            // The UI exposes characters only. Internally 900,000 characters map to
-            // the agreed 500,000-token guardrail without requiring a price table.
-            TranslationBudgetEstimatedTokensPerRun = Math.Max(
-                1000L,
-                (TranslationBudgetSourceCharactersPerRun * 5L + 8L) / 9L);
+                ref TranslationBudgetTokensPerRun,
+                "TranslationBudgetTokensPerRun",
+                MaximumTranslationBudgetTokens);
+            TranslationBudgetTokensPerRun = Math.Min(
+                MaximumTranslationBudgetTokens,
+                Math.Max(MinimumTranslationBudgetTokens, TranslationBudgetTokensPerRun));
             Scribe_Values.Look(ref ShowOriginalUI, "ShowOriginalUI", false);
             Scribe_Collections.Look(ref ApiConfigs, "ApiConfigs", LookMode.Deep);
             Scribe_Values.Look(ref TotalCharCount, "TotalCharCount", 0L);

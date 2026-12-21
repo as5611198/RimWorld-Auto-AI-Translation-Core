@@ -112,7 +112,8 @@
   <ATC_ApiFailureCategory_Http>服务商返回了 HTTP 错误</ATC_ApiFailureCategory_Http>
   <ATC_ApiFailureCategory_InvalidResponse>服务商已有返回，但内容格式不是可用的翻译结果</ATC_ApiFailureCategory_InvalidResponse>
   <ATC_ApiFailureCategory_Configuration>当前任务级别没有可用的 API 或模型配置</ATC_ApiFailureCategory_Configuration>
-  <ATC_ApiFailureCategory_BudgetDenied>本次翻译已达到你设置的本地用量上限，任务已暂停</ATC_ApiFailureCategory_BudgetDenied>
+  <ATC_ApiFailureCategory_BudgetDenied>本次翻译已达到 Token 上限，请确认是否还要继续。如需继续，请再次点击开始翻译。</ATC_ApiFailureCategory_BudgetDenied>
+  <ATC_UsageBudget_MissingUsage>接口未返回完整的 Token 用量，已停止发送后续请求。如需继续，请关闭本地 Token 上限后重新开始。</ATC_UsageBudget_MissingUsage>
   <ATC_ApiFailureCategory_Cancelled>请求已由用户取消</ATC_ApiFailureCategory_Cancelled>
   <ATC_ApiFailureCategory_Transport>网络连接或请求传输失败</ATC_ApiFailureCategory_Transport>
   <ATC_ApiResponse_None>无响应</ATC_ApiResponse_None>
@@ -784,10 +785,10 @@
   <ATC_Unresolved_ReasonPolicyReview>Agent 预判要求人工复核</ATC_Unresolved_ReasonPolicyReview>
   <ATC_Unresolved_ReasonPolicyAgentFailure>Agent 预判判断失败</ATC_Unresolved_ReasonPolicyAgentFailure>
   <ATC_Unresolved_ReasonUnknown>翻译结果未通过验证</ATC_Unresolved_ReasonUnknown>
-  <ATC_UsageBudget_Enable>启用本次翻译任务用量上限</ATC_UsageBudget_Enable>
-  <ATC_UsageBudget_EnableTooltip>在网络请求发出前检查字符和内部 Token 预算；达到上限后安全保留已有结果并暂停。</ATC_UsageBudget_EnableTooltip>
-  <ATC_UsageBudget_Characters>本次任务最多处理源字符：{0}</ATC_UsageBudget_Characters>
-  <ATC_UsageBudget_Notice>界面只按字符设置。程序会在内部换算 Token、记录供应商实际用量，并在增加预算后继续未完成任务。</ATC_UsageBudget_Notice>
+  <ATC_UsageBudget_Enable>启用本轮 Token 上限</ATC_UsageBudget_Enable>
+  <ATC_UsageBudget_EnableTooltip>按接口返回的实际 Token 用量计数。达到上限后停止发送新请求，已发出的请求可能使总量超过上限。</ATC_UsageBudget_EnableTooltip>
+  <ATC_UsageBudget_Tokens>{0} Token</ATC_UsageBudget_Tokens>
+  <ATC_UsageBudget_Notice>每次开始翻译时从零计数。关闭后取消本地 Token 上限。</ATC_UsageBudget_Notice>
   <ATC_StructuredOutput_Label>结构化输出</ATC_StructuredOutput_Label>
   <ATC_StructuredOutput_Tooltip>自动模式会根据供应商和所选模型采用最可靠的格式。手动强制的格式可能不被端点支持；格式错误不会自动重试并重复计费。</ATC_StructuredOutput_Tooltip>
   <ATC_StructuredOutput_Effective>实际使用：{0}</ATC_StructuredOutput_Effective>

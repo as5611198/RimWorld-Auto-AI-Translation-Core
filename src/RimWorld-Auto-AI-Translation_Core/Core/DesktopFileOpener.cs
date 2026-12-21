@@ -39,6 +39,35 @@ namespace AutoTranslator_Core
             catch (Exception ex) { return ReportFailure(ex); }
         }
 
+        internal static bool RevealFile(string path)
+        {
+            try
+            {
+                string fullPath = Path.GetFullPath(path);
+                if (!File.Exists(fullPath)) return OpenFolder(Path.GetDirectoryName(fullPath));
+                if (UnityEngine.Application.platform == UnityEngine.RuntimePlatform.WindowsPlayer ||
+                    UnityEngine.Application.platform == UnityEngine.RuntimePlatform.WindowsEditor)
+                    Process.Start(new ProcessStartInfo
+                    {
+                        FileName = "explorer.exe",
+                        Arguments = "/select,\"" + fullPath + "\"",
+                        UseShellExecute = true
+                    });
+                else if (UnityEngine.Application.platform == UnityEngine.RuntimePlatform.OSXPlayer ||
+                         UnityEngine.Application.platform == UnityEngine.RuntimePlatform.OSXEditor)
+                    Process.Start(new ProcessStartInfo
+                    {
+                        FileName = "/usr/bin/open",
+                        Arguments = "-R \"" + fullPath.Replace("\"", "\\\"") + "\"",
+                        UseShellExecute = false
+                    });
+                else
+                    return OpenFolder(Path.GetDirectoryName(fullPath));
+                return true;
+            }
+            catch (Exception ex) { return ReportFailure(ex); }
+        }
+
         private static bool OpenExistingPath(string path)
         {
             // .NET 10 defaults to executing paths as programs. Ask the desktop

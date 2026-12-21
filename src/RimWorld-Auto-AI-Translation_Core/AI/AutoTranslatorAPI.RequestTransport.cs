@@ -24,55 +24,13 @@ namespace AutoTranslator_Core
             int safeTimeoutSeconds = Math.Max(1, timeoutSeconds);
             TranslationUsageRequestContext requestContext =
                 TranslationUsageCoordinator.GetCurrentRequestContext();
-            long estimatedInputTokens = TranslationUsageCoordinator.EstimateInputTokens(jsonPayload);
+            // Retain the rough size only for request failure diagnostics.
+            long estimatedInputTokens = Math.Max(1L, ((jsonPayload?.Length ?? 0) + 3L) / 4L);
             if (IsRequestCancellationRequested(additionalCancellation))
             {
                 AutoTranslatorSettings.AddDebugLog(
-                    "Request cancelled before budget reservation. Provider=" + provider + ".");
+                    "Request cancelled before dispatch. Provider=" + provider + ".");
                 return CreateRequestTimeoutResponse(provider, 0);
-            }
-
-            if (!TranslationUsageCoordinator.TryReserve(
-                    provider,
-                    jsonPayload,
-                    out TranslationUsageReservationHandle usageReservation,
-                    out string budgetDenialReason))
-            {
-                string denialText;
-                if (string.Equals(budgetDenialReason, "request_in_flight", StringComparison.Ordinal))
-                    denialText = AutoTranslatorMod.WfText(
-                        "相同的模型请求仍在进行中，本次重复请求未发送：",
-                        "An identical model request is already in flight and the duplicate was not sent: ") +
-                        budgetDenialReason;
-                else if (string.Equals(budgetDenialReason, "source_character_budget", StringComparison.Ordinal))
-                    denialText = AutoTranslatorMod.WfText(
-                        "翻译任务已达到原文字符用量上限：",
-                        "Translation source-character budget reached: ") + budgetDenialReason;
-                else if (string.Equals(budgetDenialReason, "estimated_token_budget", StringComparison.Ordinal))
-                    denialText = AutoTranslatorMod.WfText(
-                        "翻译任务已达到预计 Token 用量上限：",
-                        "Translation estimated-token budget reached: ") + budgetDenialReason;
-                else if (string.Equals(budgetDenialReason, "run_paused_by_budget", StringComparison.Ordinal))
-                    denialText = AutoTranslatorMod.WfText(
-                        "本次翻译任务已经因达到用量上限而暂停：",
-                        "This translation run is already paused by its usage budget: ") + budgetDenialReason;
-                else
-                    denialText = "Translation budget paused: " + budgetDenialReason;
-                AutoTranslatorSettings.AddDebugLog(
-                    "Request reservation denied. Provider=" + provider +
-                    ", Items=" + (requestContext != null ? requestContext.ItemCount : 0) +
-                    ", Reason=" + budgetDenialReason + ".");
-                return new ATC_WebResponse
-                {
-                    IsSuccess = false,
-                    HttpCode = 0,
-                    ErrorText = denialText,
-                    ResponseBody = string.Empty,
-                    BudgetDenied = true,
-                    BudgetDenialReason = budgetDenialReason,
-                    FailureKind = TranslationRequestFailureKind.BudgetDenied,
-                    FailureStage = "LocalUsageBudget"
-                };
             }
 
 #if !RIMWORLD_1_7
@@ -92,6 +50,28 @@ namespace AutoTranslator_Core
             bool perfRequestStarted = false;
             ATC_WebResponse response = null;
             IDisposable concurrencySlot = null;
+            TranslationUsageRequestHandle usageRequest = null;
+
+            bool IsBudgetPaused() => requestContext?.Ledger?.IsPausedByBudget == true;
+
+            ATC_WebResponse BeginUsageTracking()
+            {
+                // LibreTranslate has no language-model token usage. Keep the shared
+                // stop decision, without sending its key-bearing body to the ledger.
+                if (provider == TranslatorProvider.LibreTranslate)
+                    return IsBudgetPaused() ? CreateTranslationUsageDenialResponse("run_paused_by_budget") : null;
+                if (TranslationUsageCoordinator.TryBeginRequest(
+                        requestContext, provider, jsonPayload, out usageRequest, out string reason))
+                    return null;
+
+                activity.MarkCancelled();
+                AutoTranslatorSettings.AddDebugLog(
+                    "Translation request stopped before sending. Provider=" + provider +
+                    ", Items=" + (requestContext?.ItemCount ?? 0) +
+                    ", SourceCharacters=" + (requestContext?.SourceCharacters ?? 0L) +
+                    ", Reason=" + reason + ".");
+                return CreateTranslationUsageDenialResponse(reason);
+            }
 
             try
             {
@@ -109,19 +89,23 @@ namespace AutoTranslator_Core
                     ", Concurrency=" + maximumConcurrency + ".");
                 concurrencySlot = await TranslationRequestConcurrencyGate.AcquireAsync(
                     maximumConcurrency,
-                    () => IsRequestCancellationRequested(additionalCancellation));
+                    () => IsRequestCancellationRequested(additionalCancellation) || IsBudgetPaused());
                 if (concurrencySlot == null)
                 {
                     activity.MarkCancelled();
-                    response = CreateRequestTimeoutResponse(provider, 0);
+                    response = IsBudgetPaused()
+                        ? CreateTranslationUsageDenialResponse("run_paused_by_budget")
+                        : CreateRequestTimeoutResponse(provider, 0);
                     return response;
                 }
                 activity.MarkDispatching();
                 AutoTranslatorSettings.AddDebugLog(
                     "Request acquired concurrency slot. Provider=" + provider + ".");
 #if RIMWORLD_1_7
-                // Keep usage reservation, duplicate suppression and concurrency above this
-                // boundary. The native task completes only after its request is disposed.
+                response = BeginUsageTracking();
+                if (response != null) return response;
+
+                // The native task completes only after its request is disposed.
                 response = await NativeHttpTransport.SendAsync(
                     url, "POST", System.Text.Encoding.UTF8.GetBytes(jsonPayload ?? string.Empty),
                     ApiRequestHeaders.Build(provider, apiKey, player2GameClientId),
@@ -159,6 +143,12 @@ namespace AutoTranslator_Core
 
                     try
                     {
+                        ATC_WebResponse denied = BeginUsageTracking();
+                        if (denied != null)
+                        {
+                            completion.TrySetResult(denied);
+                            return;
+                        }
                         activity.MarkDispatching();
                         requestId = ATC_WebRequestEngine.Instance.FireRequest(
                             url,
@@ -211,7 +201,7 @@ namespace AutoTranslator_Core
                     response = CreateRequestTimeoutResponse(provider, 0);
                     completion.TrySetResult(response);
                     // Cancel a queued callback atomically. If it already started, wait for its
-                    // cleanup acknowledgement before releasing the slot and usage reservation.
+                    // cleanup acknowledgement before releasing the slot and usage tracking.
                     if (System.Threading.Interlocked.CompareExchange(ref dispatchState, 2, 0) == 1)
                         await dispatchStarted.Task;
                     if (requestId > 0)
@@ -352,13 +342,16 @@ namespace AutoTranslator_Core
                     estimatedInputTokens,
                     safeTimeoutSeconds);
                 activity.Dispose();
-                concurrencySlot?.Dispose();
-                TranslationUsageCoordinator.Reconcile(
-                    usageReservation,
-                    networkRequestStarted,
-                    response != null ? response.HttpCode : 0L,
-                    response != null && response.IsSuccess,
-                    response != null ? response.ResponseBody : string.Empty);
+                try
+                {
+                    TranslationUsageCoordinator.Reconcile(
+                        usageRequest, provider, networkRequestStarted, response?.IsSuccess == true,
+                        response?.ResponseBody);
+                }
+                finally
+                {
+                    concurrencySlot?.Dispose();
+                }
                 if (perfRequestStarted && requestTimer != null)
                 {
                     requestTimer.Stop();
@@ -372,6 +365,22 @@ namespace AutoTranslator_Core
                         ", RequestId=" + requestId +
                         ", ElapsedMs=" + requestTimer.ElapsedMilliseconds + ".");
             }
+        }
+
+        private static ATC_WebResponse CreateTranslationUsageDenialResponse(string reason)
+        {
+            bool duplicate = string.Equals(reason, "request_in_flight", StringComparison.Ordinal);
+            return new ATC_WebResponse
+            {
+                ErrorText = duplicate
+                    ? AutoTranslatorMod.WfText("相同的模型请求仍在进行中。", "An identical model request is already in flight.")
+                    : AutoTranslatorMod.WfText("本轮翻译已停止发送新请求。", "This translation run stopped sending new requests."),
+                ResponseBody = string.Empty,
+                BudgetDenied = true,
+                BudgetDenialReason = reason,
+                FailureKind = duplicate ? TranslationRequestFailureKind.LocalDispatch : TranslationRequestFailureKind.BudgetDenied,
+                FailureStage = duplicate ? "Dispatching" : "LocalUsageBudget"
+            };
         }
 
         private static void PopulateRequestDiagnostics(

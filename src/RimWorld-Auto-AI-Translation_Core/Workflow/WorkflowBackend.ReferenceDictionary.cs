@@ -33,6 +33,25 @@ namespace AutoTranslator_Core.Workflow
             {
                 if (string.IsNullOrEmpty(entry.EntryId)) entry.EntryId = "user:" + Guid.NewGuid().ToString("N");
                 _repository.SaveReferenceDictionaryEntry(entry);
+                entry.IsBuiltIn = false;
+                WorkflowTaskCoordinator.Instance.NotifyWorkbenchDataChanged();
+            }
+        }
+
+        internal void DeleteReferenceDictionaryEntries(string language, IEnumerable<string> entryIds)
+        {
+            var ids = new HashSet<string>(entryIds, StringComparer.Ordinal);
+            if (ids.Count == 0) return;
+            if (string.IsNullOrWhiteSpace(language))
+                throw new ArgumentException(nameof(language));
+            EnsureDatabaseInitialized();
+            if (!WorkflowTaskCoordinator.Instance.TryBegin(WorkflowTaskKind.ReferenceDictionaryEdit,
+                "删除参考字典词条", out WorkflowTaskLease lease))
+                throw new InvalidOperationException(AutoTranslatorMod.WfText(
+                    "请等后台任务结束后再删除。", "Wait for the current task to finish before deleting entries."));
+            using (lease)
+            {
+                _repository.DeleteReferenceDictionaryEntries(language, ids);
                 WorkflowTaskCoordinator.Instance.NotifyWorkbenchDataChanged();
             }
         }

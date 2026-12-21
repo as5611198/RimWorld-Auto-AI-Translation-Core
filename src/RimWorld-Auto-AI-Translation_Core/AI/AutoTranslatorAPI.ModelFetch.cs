@@ -68,7 +68,7 @@ namespace AutoTranslator_Core
         {
             if (config == null) return false;
             if (!config.Enabled || config.IsFetching || AutoTranslatorSettings.IsRunning) return false;
-            if (Player2LocalApi.IsEnabled(config)) return false;
+            if (Player2LocalApi.IsEnabled(config) || config.Provider == TranslatorProvider.LibreTranslate) return false;
 
             string fetchFingerprint = GetModelFetchFingerprint(config);
             return fetchFingerprint != config.lastFetchedKey &&
@@ -96,9 +96,9 @@ namespace AutoTranslator_Core
             if (!config.Enabled) return;
             if (config.IsFetching && !force) return;
             TranslatorProvider provider = config.Provider;
-            if (provider == TranslatorProvider.Player2)
+            if (provider == TranslatorProvider.Player2 || provider == TranslatorProvider.LibreTranslate)
             {
-                // The local client owns model selection; /models is not part of this protocol.
+                // Neither provider uses model discovery.
                 ResetModelFetchState(config, clearModels: true);
                 MarkModelFetchSuccess(config, GetModelFetchFingerprint(config));
                 return;

@@ -81,6 +81,18 @@ namespace AutoTranslator_Core
             List<string> texts, TargetLanguage language, CancellationToken cancellationToken,
             string requestPurpose, bool manualUiTranslation, bool retryFormatting)
         {
+            TranslationTaskTier tier = manualUiTranslation ? TranslationTaskTier.Precision : TranslationTaskTier.Bulk;
+            ApiKeyConfig config = GetNextWorkflowConfig(tier, review: false);
+            if (config?.Provider == TranslatorProvider.LibreTranslate)
+            {
+                using (TranslationUsageCoordinator.PushRequestContext(
+                    null, requestPurpose, null, texts.Sum(text => (long)(text?.Length ?? 0)),
+                    exempt: true, itemCount: texts.Count))
+                {
+                    var libreTexts = await TranslateLibreTextsAsync(config, texts, language, cancellationToken);
+                    return libreTexts.Select(text => LanguageDetector.NormalizeChineseVariant(text, language)).ToList();
+                }
+            }
             var items = new JArray();
             for (int i = 0; i < texts.Count; i++)
                 items.Add(new JObject { ["id"] = i.ToString(CultureInfo.InvariantCulture), ["source"] = texts[i] });
@@ -103,10 +115,10 @@ namespace AutoTranslator_Core
                 new JObject { ["items"] = items }.ToString(Formatting.None);
             WorkflowRawModelResponse response;
             using (TranslationUsageCoordinator.PushRequestContext(
-                null, requestPurpose, null, texts.Sum(text => (long)(text?.Length ?? 0)), itemCount: texts.Count))
+                null, requestPurpose, null, texts.Sum(text => (long)(text?.Length ?? 0)),
+                exempt: true, itemCount: texts.Count))
             {
-                response = await InvokeWorkflowJsonAsync(prompt, cancellationToken,
-                    taskTier: manualUiTranslation ? TranslationTaskTier.Precision : TranslationTaskTier.Bulk);
+                response = await InvokeWorkflowJsonAsync(prompt, cancellationToken, config, tier);
             }
             cancellationToken.ThrowIfCancellationRequested();
             if (IsWorkflowLengthTermination(response.FinishReason))

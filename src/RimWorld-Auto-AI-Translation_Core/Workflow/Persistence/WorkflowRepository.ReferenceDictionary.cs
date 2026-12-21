@@ -71,6 +71,32 @@ namespace AutoTranslator_Core.Workflow.Persistence
             }
         }
 
+        internal void DeleteReferenceDictionaryEntries(string language, IEnumerable<string> entryIds)
+        {
+            using (DbConnection connection = _connections.OpenConnection())
+            using (DbTransaction transaction = connection.BeginTransaction())
+            using (DbCommand command = connection.CreateCommand())
+            {
+                command.Transaction = transaction;
+                command.CommandText = @"DELETE FROM ReferenceDictionaryEntries
+                    WHERE target_language=@language AND entry_id=@id
+                    AND is_builtin=0 AND entry_id GLOB 'user:*';";
+                Add(command, "@language", language);
+                DbParameter id = command.CreateParameter();
+                id.ParameterName = "@id";
+                command.Parameters.Add(id);
+                foreach (string entryId in entryIds)
+                {
+                    id.Value = entryId;
+                    if (command.ExecuteNonQuery() != 1)
+                        throw new InvalidOperationException(AutoTranslatorMod.WfText(
+                            "选择中有已变更或受保护的词条，本次未删除任何词条。请重新打开字典。",
+                            "An entry is missing or protected. Nothing was deleted. Reopen the dictionary."));
+                }
+                transaction.Commit();
+            }
+        }
+
         internal List<WorkflowModMetadataSnapshot> GetReferenceDictionaryScopes()
         {
             var mods = new List<WorkflowModMetadataSnapshot>();

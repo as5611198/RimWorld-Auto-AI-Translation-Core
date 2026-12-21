@@ -134,12 +134,19 @@ namespace AutoTranslator_Core
             ApiKeyConfig config,
             Func<bool> additionalCancellation = null)
         {
+            TranslationUsageLedger usageLedger = TranslationUsageCoordinator.GetCurrentRequestContext()?.Ledger;
+            bool BudgetPaused() => usageLedger?.IsPausedByBudget == true;
+            bool StopWaiting() => BudgetPaused() || additionalCancellation?.Invoke() == true;
+            ATC_WebResponse StoppedBeforeSend() => BudgetPaused()
+                ? CreateTranslationUsageDenialResponse("run_paused_by_budget")
+                : null;
+
             bool ownsRecoveryGate = false;
             try
             {
                 if (IsConcurrencyRecoveryActive())
                 {
-                    if (!await WaitForConcurrencyRecoveryGateAsync(additionalCancellation)) return null;
+                    if (!await WaitForConcurrencyRecoveryGateAsync(StopWaiting)) return StoppedBeforeSend();
                     ownsRecoveryGate = true;
                     if (!IsConcurrencyRecoveryActive())
                     {
@@ -152,6 +159,7 @@ namespace AutoTranslator_Core
                 for (int attempt = 0; attempt <= ConcurrencyRecoveryRetryCount; attempt++)
                 {
                     if (IsRequestCancellationRequested(additionalCancellation)) return null;
+                    if (BudgetPaused()) return StoppedBeforeSend();
                     if (attempt > 0)
                     {
                         int delay = ConcurrencyRecoveryPolicy.GetDelayMilliseconds(attempt);
@@ -160,20 +168,20 @@ namespace AutoTranslator_Core
                             attempt,
                             ConcurrencyRecoveryRetryCount,
                             delay / 1000));
-                        if (!await DelayWithPipelineCancellationAsync(delay, additionalCancellation)) return null;
+                        if (!await DelayWithPipelineCancellationAsync(delay, StopWaiting)) return StoppedBeforeSend();
                     }
 
                     response = await sendAttempt();
                     if (response == null || response.IsSuccess || response.BudgetDenied) break;
 
                     bool concurrencyLimit = IsConcurrencyLimit(response);
-                    if (!concurrencyLimit) break;
+                    if (!concurrencyLimit || BudgetPaused()) break;
 
                     RecordLastTranslationFailure(config, response, true, false, attempt + 1);
                     ActivateConcurrencyRecovery();
                     if (!ownsRecoveryGate)
                     {
-                        if (!await WaitForConcurrencyRecoveryGateAsync(additionalCancellation)) return null;
+                        if (!await WaitForConcurrencyRecoveryGateAsync(StopWaiting)) return StoppedBeforeSend();
                         ownsRecoveryGate = true;
                     }
 

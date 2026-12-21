@@ -743,10 +743,10 @@
   <ATC_Unresolved_ReasonPolicyReview>Agent 預判要求人工複核</ATC_Unresolved_ReasonPolicyReview>
   <ATC_Unresolved_ReasonPolicyAgentFailure>Agent 預判判斷失敗</ATC_Unresolved_ReasonPolicyAgentFailure>
   <ATC_Unresolved_ReasonUnknown>翻譯結果未通過驗證</ATC_Unresolved_ReasonUnknown>
-  <ATC_UsageBudget_Enable>啟用本次翻譯任務用量上限</ATC_UsageBudget_Enable>
-  <ATC_UsageBudget_EnableTooltip>在網路請求送出前檢查字元與內部 Token 預算；達到上限後安全保留既有結果並暫停。</ATC_UsageBudget_EnableTooltip>
-  <ATC_UsageBudget_Characters>本次任務最多處理來源字元：{0}</ATC_UsageBudget_Characters>
-  <ATC_UsageBudget_Notice>介面只按字元設定。程式會在內部換算 Token、記錄供應商實際用量，並在增加預算後繼續未完成任務。</ATC_UsageBudget_Notice>
+  <ATC_UsageBudget_Enable>啟用本輪 Token 上限</ATC_UsageBudget_Enable>
+  <ATC_UsageBudget_EnableTooltip>依介面回傳的實際 Token 用量計數。達到上限後停止送出新請求，已送出的請求可能使總用量超過上限。</ATC_UsageBudget_EnableTooltip>
+  <ATC_UsageBudget_Tokens>{0} Token</ATC_UsageBudget_Tokens>
+  <ATC_UsageBudget_Notice>每次開始翻譯時從零計數。關閉後取消本機 Token 上限。</ATC_UsageBudget_Notice>
   <ATC_StructuredOutput_Label>結構化輸出</ATC_StructuredOutput_Label>
   <ATC_StructuredOutput_Tooltip>自動模式會依供應商與所選模型採用最可靠的格式。手動強制的格式可能不受端點支援；格式錯誤不會自動重試並重複計費。</ATC_StructuredOutput_Tooltip>
   <ATC_StructuredOutput_Effective>實際使用：{0}</ATC_StructuredOutput_Effective>
@@ -817,7 +817,8 @@
   <ATC_ApiFailureCategory_Http>服務商回傳了 HTTP 錯誤</ATC_ApiFailureCategory_Http>
   <ATC_ApiFailureCategory_InvalidResponse>服務商已有回應，但內容格式不是可用的翻譯結果</ATC_ApiFailureCategory_InvalidResponse>
   <ATC_ApiFailureCategory_Configuration>目前任務級別沒有可用的 API 或模型設定</ATC_ApiFailureCategory_Configuration>
-  <ATC_ApiFailureCategory_BudgetDenied>本次翻譯已達到你設定的本機用量上限，任務已暫停</ATC_ApiFailureCategory_BudgetDenied>
+  <ATC_ApiFailureCategory_BudgetDenied>本次翻譯已達到 Token 上限，請確認是否繼續。如需繼續，請再次點選開始翻譯。</ATC_ApiFailureCategory_BudgetDenied>
+  <ATC_UsageBudget_MissingUsage>介面未回傳完整的 Token 用量，已停止送出後續請求。如需繼續，請關閉本機 Token 上限後重新開始。</ATC_UsageBudget_MissingUsage>
   <ATC_ApiFailureCategory_Cancelled>請求已由使用者取消</ATC_ApiFailureCategory_Cancelled>
   <ATC_ApiFailureCategory_Transport>網路連線或請求傳輸失敗</ATC_ApiFailureCategory_Transport>
   <ATC_ApiResponse_None>無回應</ATC_ApiResponse_None>

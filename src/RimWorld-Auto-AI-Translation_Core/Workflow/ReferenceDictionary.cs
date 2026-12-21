@@ -19,6 +19,13 @@ namespace AutoTranslator_Core.Workflow
         public string SourceReference { get; set; } = string.Empty;
         public bool IsBuiltIn { get; set; }
         public bool Enabled { get; set; } = true;
+
+        // Editing a seed clears IsBuiltIn for prompt priority, but its ID is still
+        // reserved and would be inserted again on the next database initialization.
+        internal bool CanDelete => !IsBuiltIn && EntryId != null &&
+            EntryId.StartsWith("user:", StringComparison.Ordinal);
+
+        internal ReferenceDictionaryEntry CopyForEditing() => (ReferenceDictionaryEntry)MemberwiseClone();
     }
 
     internal static class ReferenceDictionaryPrompt

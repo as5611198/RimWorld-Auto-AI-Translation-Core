@@ -1,0 +1,9 @@
+4.6.2612210433 · RimWorld 1.5 / 1.6 / 1.7
+
+参考字典现在可以搜索原词、译名、语境和 Mod 名称等内容，也可以筛选和排序。
+支持拖动多选、全选、反选和批量删除自建词条。删除前会列出所有勾选项，包括当前筛选范围之外的词条。内置词条可编辑或停用，已有译文不受影响。
+新增 LibreTranslate 翻译服务，支持本机和自建服务器。默认地址为 http://127.0.0.1:5000，按服务要求填写 API Key。只用 LibreTranslate 时，请关闭 AI 复核。
+
+You can now search, filter and sort the Reference Dictionary by term or translation. Search also covers context, examples and mod names.
+Drag to select multiple custom entries, select all matches or invert your selection. The confirmation lists every entry to be deleted, including those hidden by filters. Built-in entries can be edited or disabled. Existing translations are kept.
+Added LibreTranslate support for local and self-hosted servers. The default URL is http://127.0.0.1:5000. Only enter an API key if your server requires one. Turn off AI review if LibreTranslate is your only provider.

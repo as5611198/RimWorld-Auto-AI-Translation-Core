@@ -839,18 +839,25 @@ namespace AutoTranslator_Core.Workflow
                 }
                 catch (OperationCanceledException ex)
                 {
-                    RecordWorkflowFailure(lease, recorded, WorkflowRunState.Cancelled, ex.Message);
+                    RecordWorkflowTermination(lease, recorded, WorkflowRunState.Cancelled, ex.Message);
+                    throw;
+                }
+                catch (WorkflowTokenBudgetStoppedException ex)
+                {
+                    RecordWorkflowTermination(lease, recorded, ex.State, ex.Message,
+                        () => PersistPerModResult(lease.RunId, WorkflowTaskKind.AiTranslation, ex.PartialResult),
+                        ex.PartialResult);
                     throw;
                 }
                 catch (WorkflowPartialFailureException ex)
                 {
-                    RecordWorkflowFailure(lease, recorded, WorkflowRunState.Failed, ex.UserSummary,
+                    RecordWorkflowTermination(lease, recorded, WorkflowRunState.Failed, ex.UserSummary,
                         () => PersistPerModResult(lease.RunId, kind, ex.PartialResult), ex.PartialResult);
                     throw;
                 }
                 catch (Exception ex)
                 {
-                    RecordWorkflowFailure(lease, recorded, WorkflowRunState.Failed, ex.Message);
+                    RecordWorkflowTermination(lease, recorded, WorkflowRunState.Failed, ex.Message);
                     throw;
                 }
                 finally
@@ -896,18 +903,24 @@ namespace AutoTranslator_Core.Workflow
                 }
                 catch (OperationCanceledException ex)
                 {
-                    RecordWorkflowFailure(lease, recorded, WorkflowRunState.Cancelled, ex.Message);
+                    RecordWorkflowTermination(lease, recorded, WorkflowRunState.Cancelled, ex.Message);
+                    throw;
+                }
+                catch (WorkflowTokenBudgetStoppedException ex)
+                {
+                    RecordWorkflowTermination(lease, recorded, ex.State, ex.Message,
+                        () => PersistPerModResult(lease.RunId, kind, ex.PartialResult), ex.PartialResult);
                     throw;
                 }
                 catch (WorkflowPartialFailureException ex)
                 {
-                    RecordWorkflowFailure(lease, recorded, WorkflowRunState.Failed, ex.UserSummary,
+                    RecordWorkflowTermination(lease, recorded, WorkflowRunState.Failed, ex.UserSummary,
                         () => PersistPerModResult(lease.RunId, kind, ex.PartialResult), ex.PartialResult);
                     throw;
                 }
                 catch (Exception ex)
                 {
-                    RecordWorkflowFailure(lease, recorded, WorkflowRunState.Failed, ex.Message);
+                    RecordWorkflowTermination(lease, recorded, WorkflowRunState.Failed, ex.Message);
                     throw;
                 }
                 finally
@@ -919,7 +932,7 @@ namespace AutoTranslator_Core.Workflow
             }).ConfigureAwait(false);
         }
 
-        private void RecordWorkflowFailure(WorkflowTaskLease lease, bool recorded,
+        private void RecordWorkflowTermination(WorkflowTaskLease lease, bool recorded,
             WorkflowRunState state, string error, Action persistPartial = null, object partialResult = null)
         {
             try
@@ -933,7 +946,7 @@ namespace AutoTranslator_Core.Workflow
             }
             catch (Exception persistenceError)
             {
-                AutoTranslatorSettings.AddWarningLog("任务失败状态写入失败：" + persistenceError.Message);
+                AutoTranslatorSettings.AddWarningLog("任务结束状态写入失败：" + persistenceError.Message);
             }
             finally
             {
@@ -1054,6 +1067,7 @@ namespace AutoTranslator_Core.Workflow
                     Guid.NewGuid(), WorkflowTaskKind.AiTranslation, translationResult);
             }
             catch (OperationCanceledException) { throw; }
+            catch (WorkflowTokenBudgetStoppedException) { throw; }
             catch (WorkflowPartialFailureException ex)
             {
                 PersistPerModResult(

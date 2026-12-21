@@ -659,10 +659,10 @@
   <ATC_Blacklist_DownloadSkipped>차단된 모드의 클라우드 다운로드를 건너뜀: {0}</ATC_Blacklist_DownloadSkipped>
   <ATC_Blacklist_DownloadBlockedStatus>클라우드 다운로드 차단됨</ATC_Blacklist_DownloadBlockedStatus>
   <ATC_Cloud_Btn_BatchBestTip>활성화된 설치 모드 중 클라우드에 해당 번역이 있는 모드만 다운로드합니다.</ATC_Cloud_Btn_BatchBestTip>
-  <ATC_UsageBudget_Enable>이번 번역 작업의 사용량 제한 활성화</ATC_UsageBudget_Enable>
-  <ATC_UsageBudget_EnableTooltip>요청 전 예산을 확인하며, 일시 중지되어도 완료된 결과를 보존합니다.</ATC_UsageBudget_EnableTooltip>
-  <ATC_UsageBudget_Characters>이번 작업의 최대 원문 문자 수: {0}</ATC_UsageBudget_Characters>
-  <ATC_UsageBudget_Notice>화면에서는 문자 수를 설정합니다. Token은 내부에서 추정하며 예산을 늘린 뒤 다시 시작할 수 있습니다.</ATC_UsageBudget_Notice>
+  <ATC_UsageBudget_Enable>이번 번역의 토큰 상한 사용</ATC_UsageBudget_Enable>
+  <ATC_UsageBudget_EnableTooltip>API가 반환한 실제 토큰 사용량을 합산합니다. 상한에 도달하면 새 요청을 보내지 않습니다. 이미 전송한 요청으로 인해 상한을 넘을 수 있습니다.</ATC_UsageBudget_EnableTooltip>
+  <ATC_UsageBudget_Tokens>{0} 토큰</ATC_UsageBudget_Tokens>
+  <ATC_UsageBudget_Notice>번역을 시작할 때마다 0부터 다시 셉니다. 끄면 로컬 토큰 상한이 해제됩니다.</ATC_UsageBudget_Notice>
   <ATC_StructuredOutput_Label>Structured output</ATC_StructuredOutput_Label>
   <ATC_StructuredOutput_Tooltip>Auto selects the safest supported format. Unsupported manual overrides fail without an automatic paid retry.</ATC_StructuredOutput_Tooltip>
   <ATC_StructuredOutput_Effective>Effective: {0}</ATC_StructuredOutput_Effective>
@@ -711,7 +711,8 @@
   <ATC_ApiFailureCategory_Http>the provider returned an HTTP error</ATC_ApiFailureCategory_Http>
   <ATC_ApiFailureCategory_InvalidResponse>the provider responded, but the content was not a usable translation result</ATC_ApiFailureCategory_InvalidResponse>
   <ATC_ApiFailureCategory_Configuration>no enabled API or model is available for this task tier</ATC_ApiFailureCategory_Configuration>
-  <ATC_ApiFailureCategory_BudgetDenied>the local usage limit configured for this translation run has been reached, so the task is paused</ATC_ApiFailureCategory_BudgetDenied>
+  <ATC_ApiFailureCategory_BudgetDenied>이번 번역이 토큰 상한에 도달했습니다. 계속하려면 번역을 다시 시작하세요.</ATC_ApiFailureCategory_BudgetDenied>
+  <ATC_UsageBudget_MissingUsage>API가 전체 토큰 사용량을 반환하지 않아 후속 요청을 중단했습니다. 계속하려면 로컬 토큰 상한을 끄고 번역을 다시 시작하세요.</ATC_UsageBudget_MissingUsage>
   <ATC_ApiFailureCategory_Cancelled>the request was cancelled by the user</ATC_ApiFailureCategory_Cancelled>
   <ATC_ApiFailureCategory_Transport>the network connection or request transport failed</ATC_ApiFailureCategory_Transport>
   <ATC_ApiResponse_None>no response</ATC_ApiResponse_None>

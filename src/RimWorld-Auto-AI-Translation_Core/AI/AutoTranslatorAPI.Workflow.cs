@@ -36,12 +36,6 @@ namespace AutoTranslator_Core
             }
         }
 
-        private static long? ReadNullableTokenCount(JToken token)
-        {
-            if (token == null) return null;
-            long value;
-            return long.TryParse(token.ToString(), out value) && value >= 0L ? (long?)value : null;
-        }
         internal static async Task<WorkflowRawModelResponse> InvokeWorkflowJsonAsync(
             string prompt,
             CancellationToken cancellationToken,
@@ -60,6 +54,8 @@ namespace AutoTranslator_Core
                 throw new WorkflowModelRequestException(TranslationRequestFailureKind.Configuration, configurationProblem);
 
             TranslatorProvider requestProvider = config.Provider;
+            if (requestProvider == TranslatorProvider.LibreTranslate)
+                return await TranslateLibreWorkflowAsync(config, invocation, cancellationToken);
             bool usePlayer2 = requestProvider == TranslatorProvider.Player2;
             string apiKey = usePlayer2 ? string.Empty : CleanInput(config.Key);
             string gameClientId = usePlayer2 ? config.Player2GameClientId : null;
@@ -100,7 +96,8 @@ namespace AutoTranslator_Core
                         new JObject { ["role"] = "system", ["content"] = "Return valid JSON only and follow the supplied schema exactly." },
                         new JObject { ["role"] = "user", ["content"] = prompt ?? string.Empty }
                     },
-                    ["max_tokens"] = Math.Max(1, maximumOutputTokens)
+                    ["max_tokens"] = Math.Max(1, maximumOutputTokens),
+                    ["stream"] = false
                 };
                 StructuredTranslationMode structuredMode = StructuredTranslationProviderAdapter.ResolveMode(config);
                 if (structuredMode != StructuredTranslationMode.PromptOnly)
@@ -256,12 +253,10 @@ namespace AutoTranslator_Core
                 try
                 {
                     JObject envelope = JObject.Parse(response.ResponseBody);
-                    actualInput = ReadNullableTokenCount(config.Provider == TranslatorProvider.Google
-                        ? envelope["usageMetadata"]?["promptTokenCount"] : envelope["usage"]?["prompt_tokens"]);
-                    actualOutput = ReadNullableTokenCount(config.Provider == TranslatorProvider.Google
-                        ? envelope["usageMetadata"]?["candidatesTokenCount"] : envelope["usage"]?["completion_tokens"]);
-                    actualTotal = ReadNullableTokenCount(config.Provider == TranslatorProvider.Google
-                        ? envelope["usageMetadata"]?["totalTokenCount"] : envelope["usage"]?["total_tokens"]);
+                    ReportedTokenUsage usage = ReportedTokenUsage.Read(config.Provider, envelope);
+                    actualInput = usage.InputTokens;
+                    actualOutput = usage.OutputTokens;
+                    actualTotal = usage.TotalTokens;
                     responseModel = (envelope["model"] ?? envelope["modelVersion"])?.ToString();
                     usageStatus = actualInput.HasValue && actualOutput.HasValue ? "reported" : "missing_fields";
                 }
@@ -310,7 +305,12 @@ namespace AutoTranslator_Core
             JObject envelope,
             TranslatorProvider provider)
         {
-            WorkflowRawModelResponse result = new WorkflowRawModelResponse();
+            ReportedTokenUsage usage = ReportedTokenUsage.Read(provider, envelope);
+            var result = new WorkflowRawModelResponse
+            {
+                InputTokens = usage.InputTokens,
+                OutputTokens = usage.OutputTokens
+            };
             if (provider == TranslatorProvider.Google)
             {
                 JArray parts = envelope["candidates"]?[0]?["content"]?["parts"] as JArray;
@@ -319,14 +319,10 @@ namespace AutoTranslator_Core
                     .Where(part => part["thought"]?.Type != JTokenType.Boolean || !part["thought"].Value<bool>())
                     .Select(part => ReadWorkflowTextFragment(part["text"]))
                     .Where(text => text != null) ?? Enumerable.Empty<string>());
-                result.InputTokens = ReadNullableTokenCount(envelope["usageMetadata"]?["promptTokenCount"]);
-                result.OutputTokens = ReadNullableTokenCount(envelope["usageMetadata"]?["candidatesTokenCount"]);
             }
             else
             {
                 result.Content = ExtractOpenAiCompatibleContent(envelope["choices"]?[0]?["message"]?["content"]);
-                result.InputTokens = ReadNullableTokenCount(envelope["usage"]?["prompt_tokens"]);
-                result.OutputTokens = ReadNullableTokenCount(envelope["usage"]?["completion_tokens"]);
             }
             return result;
         }
@@ -422,6 +418,8 @@ namespace AutoTranslator_Core
         {
             if (config == null) return AutoTranslatorMod.WfText("配置不存在", "Configuration is missing");
             if (!config.Enabled) return AutoTranslatorMod.WfText("配置未启用", "Configuration is disabled");
+            if (config.Provider == TranslatorProvider.LibreTranslate)
+                return LibreTranslateApi.GetConfigurationProblem(config, review);
             if (config.Provider == TranslatorProvider.DeepL)
                 return AutoTranslatorMod.WfText("DeepL 不支持工作流 JSON 模型调用", "DeepL does not support workflow JSON model requests");
             if (Player2LocalApi.IsEnabled(config))

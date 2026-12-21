@@ -82,7 +82,9 @@ namespace AutoTranslator_Core
 
         private static void BeforeWindowInput(WindowStack __instance)
         {
-            if (!AutoTranslatorMod.IsWorkflowEditorSearchEnter(out bool translationSearchFocused)) return;
+            bool replaceShortcut = AutoTranslatorMod.IsWorkflowEditorReplaceShortcut();
+            bool translationSearchFocused = false;
+            if (!replaceShortcut && !AutoTranslatorMod.IsWorkflowEditorSearchEnter(out translationSearchFocused)) return;
 
             IList<Window> windows = __instance.Windows;
             for (int i = windows.Count - 1; i >= 0; i--)
@@ -90,7 +92,12 @@ namespace AutoTranslator_Core
                 Window window = windows[i];
                 if (IsEditorHost(window))
                 {
-                    AutoTranslatorMod.HandleWorkflowEditorSearchEnter(translationSearchFocused);
+                    if (replaceShortcut)
+                    {
+                        if (AutoTranslatorMod.TryOpenWorkflowEditorReplacement()) Event.current.Use();
+                    }
+                    else
+                        AutoTranslatorMod.HandleWorkflowEditorSearchEnter(translationSearchFocused);
                     return;
                 }
                 if (window.absorbInputAroundWindow) return;

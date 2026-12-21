@@ -18,6 +18,8 @@
              Link="TranslationUsageLedger.cs" />
     <Compile Include="..\..\src\RimWorld-Auto-AI-Translation_Core\Core\TranslationUsageCoordinator.cs"
              Link="TranslationUsageCoordinator.cs" />
+    <Compile Include="..\..\src\RimWorld-Auto-AI-Translation_Core\AI\ReportedTokenUsage.cs"
+             Link="ReportedTokenUsage.cs" />
     <Compile Include="Stubs.cs" />
   </ItemGroup>
 </Project>

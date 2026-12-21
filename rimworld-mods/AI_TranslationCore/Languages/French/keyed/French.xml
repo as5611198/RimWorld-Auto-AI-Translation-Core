@@ -659,10 +659,10 @@
   <ATC_Blacklist_DownloadSkipped>Téléchargement cloud ignoré pour le mod exclu : {0}</ATC_Blacklist_DownloadSkipped>
   <ATC_Blacklist_DownloadBlockedStatus>Téléchargement cloud bloqué</ATC_Blacklist_DownloadBlockedStatus>
   <ATC_Cloud_Btn_BatchBestTip>Télécharge uniquement les mods actifs disposant déjà d'une traduction cloud correspondante.</ATC_Cloud_Btn_BatchBestTip>
-  <ATC_UsageBudget_Enable>Activer une limite d’utilisation pour cette traduction</ATC_UsageBudget_Enable>
-  <ATC_UsageBudget_EnableTooltip>Vérifie le budget avant chaque requête et conserve les résultats terminés lors d’une pause.</ATC_UsageBudget_EnableTooltip>
-  <ATC_UsageBudget_Characters>Nombre maximal de caractères source : {0}</ATC_UsageBudget_Characters>
-  <ATC_UsageBudget_Notice>L’interface utilise les caractères. Le mod estime les tokens et peut reprendre après une augmentation du budget.</ATC_UsageBudget_Notice>
+  <ATC_UsageBudget_Enable>Limiter les jetons par tâche de traduction</ATC_UsageBudget_Enable>
+  <ATC_UsageBudget_EnableTooltip>Compte les jetons indiqués par l’API. Les nouvelles demandes s’arrêtent à la limite. Les demandes déjà envoyées peuvent faire dépasser la limite.</ATC_UsageBudget_EnableTooltip>
+  <ATC_UsageBudget_Tokens>{0} jetons</ATC_UsageBudget_Tokens>
+  <ATC_UsageBudget_Notice>Le compteur repart de zéro à chaque tâche. Désactivez cette option pour retirer la limite locale de jetons.</ATC_UsageBudget_Notice>
   <ATC_StructuredOutput_Label>Structured output</ATC_StructuredOutput_Label>
   <ATC_StructuredOutput_Tooltip>Auto selects the safest supported format. Unsupported manual overrides fail without an automatic paid retry.</ATC_StructuredOutput_Tooltip>
   <ATC_StructuredOutput_Effective>Effective: {0}</ATC_StructuredOutput_Effective>
@@ -711,7 +711,8 @@
   <ATC_ApiFailureCategory_Http>the provider returned an HTTP error</ATC_ApiFailureCategory_Http>
   <ATC_ApiFailureCategory_InvalidResponse>the provider responded, but the content was not a usable translation result</ATC_ApiFailureCategory_InvalidResponse>
   <ATC_ApiFailureCategory_Configuration>no enabled API or model is available for this task tier</ATC_ApiFailureCategory_Configuration>
-  <ATC_ApiFailureCategory_BudgetDenied>the local usage limit configured for this translation run has been reached, so the task is paused</ATC_ApiFailureCategory_BudgetDenied>
+  <ATC_ApiFailureCategory_BudgetDenied>Cette tâche a atteint sa limite de jetons. Si vous souhaitez continuer, relancez la traduction.</ATC_ApiFailureCategory_BudgetDenied>
+  <ATC_UsageBudget_MissingUsage>L’API n’a pas renvoyé le décompte complet des jetons. Les demandes suivantes ont été arrêtées. Pour continuer, désactivez la limite locale et relancez la traduction.</ATC_UsageBudget_MissingUsage>
   <ATC_ApiFailureCategory_Cancelled>the request was cancelled by the user</ATC_ApiFailureCategory_Cancelled>
   <ATC_ApiFailureCategory_Transport>the network connection or request transport failed</ATC_ApiFailureCategory_Transport>
   <ATC_ApiResponse_None>no response</ATC_ApiResponse_None>

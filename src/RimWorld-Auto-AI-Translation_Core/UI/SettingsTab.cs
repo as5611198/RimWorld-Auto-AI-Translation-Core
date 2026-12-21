@@ -136,12 +136,18 @@ namespace AutoTranslator_Core
         {
             bool canEdit = !AutoTranslatorSettings.IsRunning;
             bool player2 = Player2LocalApi.IsEnabled(config);
+            bool libre = config.Provider == TranslatorProvider.LibreTranslate;
             const float fieldHeight = 36f;
             bool stacked = availableWidth < 880f;
             bool separateNote = availableWidth - 24f < 420f;
-            float fieldsHeight = fieldHeight * (player2 ? 3 : 5);
+            float fieldsHeight = fieldHeight * (player2 || libre ? 3 : 5);
             float rightOffset = stacked ? fieldsHeight + 8f : 0f;
-            Rect card = l.GetRect(80f + fieldsHeight + rightOffset + (separateNote ? fieldHeight : 0f));
+            string libreHint = libre ? WfText(
+                "目标语言为" + GetLangLabel(Settings.TargetLang) + "。密钥可选。仅翻译原文，不使用参考字典、额外要求或大模型 Token。仅配置此服务时，请关闭一键翻译的 AI 复核。",
+                "Translating into " + GetLangLabel(Settings.TargetLang) + ". Key optional. Text only, no dictionary, custom instructions or model tokens. Turn off AI review for one-click translation if this is your only provider.") : null;
+            float hintHeight = libre ? MeasureCompatibilityText(libreHint, Mathf.Max(1f, availableWidth - 24f)) : 0f;
+            Rect card = l.GetRect(80f + fieldsHeight + rightOffset + (separateNote ? fieldHeight : 0f)
+                + hintHeight);
             Widgets.DrawBoxSolid(card, WorkflowUiStyle.Panel);
             WorkflowUiStyle.DrawBorder(card, new Color(0.31f, 0.35f, 0.38f));
             Rect content = card.ContractedBy(12f);
@@ -220,13 +226,20 @@ namespace AutoTranslator_Core
                     {
                         config.Provider = captured;
                         config.SelectedModel = string.Empty;
-                        if (captured == TranslatorProvider.Player2) _visibleApiKeys.Remove(config);
+                        _visibleApiKeys.Remove(config);
                         AutoTranslatorAPI.ResetModelFetchState(config, clearModels: true);
                     }));
                 }
                 Find.WindowStack.Add(new FloatMenu(options));
             }
             Rect urlRect = DrawFixedLabeledControl(rightA, "Base URL", rightLabelWidth);
+            if (libre)
+            {
+                DrawLibreTranslateSettings(config, canEdit, leftA, rightA, urlRect, leftLabelWidth, rightLabelWidth);
+                DrawCompatibilityText(new Rect(content.x, content.yMax - hintHeight, content.width, hintHeight), libreHint);
+                GUI.color = Color.white;
+                return true;
+            }
             if (config.Provider != TranslatorProvider.Google)
             {
                 config.CustomBaseUrl = Widgets.TextField(urlRect, config.CustomBaseUrl);
@@ -255,11 +268,21 @@ namespace AutoTranslator_Core
             if (player2)
             {
                 Rect idRect = DrawFixedLabeledControl(modelOrClientRow, "Game Client ID", rightLabelWidth);
+                float hintSize = Mathf.Min(20f, idRect.width * 0.25f);
+                Rect hintRect = new Rect(idRect.xMax - hintSize, idRect.center.y - hintSize * 0.5f,
+                    hintSize, hintSize);
+                idRect.xMax = hintRect.xMin - Mathf.Min(5f, hintSize);
                 string editedId = Widgets.TextField(idRect, config.Player2GameClientId ?? string.Empty);
                 if (canEdit) config.Player2GameClientId = editedId;
+                Widgets.DrawBoxSolid(hintRect, WorkflowUiStyle.RaisedPanel);
+                WorkflowUiStyle.DrawBorder(hintRect, WorkflowUiStyle.LinkText);
+                Color previousColor = GUI.color;
+                GUI.color = WorkflowUiStyle.LinkText;
+                WorkflowUiStyle.SingleLineLabel(hintRect, "!", GameFont.Small, TextAnchor.MiddleCenter);
+                GUI.color = previousColor;
                 TooltipHandler.TipRegion(modelOrClientRow, WfText(
-                    "填写此 Mod 在 Player2 开发者后台登记的 Game Client ID。模型在 Player2 客户端中选择；本机地址端口不同可修改 Base URL。",
-                    "Use this mod's Game Client ID from the Player2 developer dashboard. Select the model in the desktop app; change Base URL if its local port differs."));
+                    "用自己的 Player2 账号登录 player2.game/profile/developer。\n从自己的游戏项目复制 Game Client ID，粘贴到这里。还没有项目就先创建游戏草稿。",
+                    "Sign in with your Player2 account at player2.game/profile/developer.\nCopy the Game Client ID from your game project and paste it here. Create a draft if needed."));
             }
             else
             {
@@ -281,6 +304,43 @@ namespace AutoTranslator_Core
 
             GUI.color = Color.white;
             return true;
+        }
+
+        private void DrawLibreTranslateSettings(ApiKeyConfig config, bool canEdit,
+            Rect left, Rect right, Rect urlRect, float leftLabelWidth, float rightLabelWidth)
+        {
+            string url = Widgets.TextField(urlRect, config.LibreTranslateBaseUrl ?? string.Empty);
+            if (canEdit) config.LibreTranslateBaseUrl = url;
+            if (string.IsNullOrEmpty(url)) Widgets.Label(urlRect, "  " + LibreTranslateApi.DefaultBaseUrl);
+            TooltipHandler.TipRegion(urlRect, WfText(
+                "留空时连接本机 LibreTranslate。也可填写自建服务地址或完整的 /translate 地址。",
+                "Leave blank for local LibreTranslate, or enter your server URL or full /translate endpoint."));
+            left.y += left.height;
+            right.y += right.height;
+            DrawTranslationTaskTierSelector(
+                DrawFixedLabeledControl(left, "ATC_TaskTier_Label".Translate(), leftLabelWidth), config, canEdit, false);
+            DrawApiKeyField(DrawFixedLabeledControl(right, "API Key", rightLabelWidth), config);
+
+            left.y += left.height;
+            right.y += right.height;
+            string auto = WfText("自动识别", "Auto-detect");
+            string source = auto;
+            foreach (TargetLanguage language in Enum.GetValues(typeof(TargetLanguage)))
+                if (LibreTranslateApi.Code(language) == config.LibreTranslateSource) source = GetLangLabel(language);
+            if (DrawSettingsDropdown(left, WfText("原文语言", "Source language"), source, leftLabelWidth, canEdit))
+            {
+                var options = new List<FloatMenuOption>
+                {
+                    new FloatMenuOption(auto, () => config.LibreTranslateSource = "auto")
+                };
+                foreach (TargetLanguage language in Enum.GetValues(typeof(TargetLanguage)))
+                {
+                    string code = LibreTranslateApi.Code(language);
+                    options.Add(new FloatMenuOption(GetLangLabel(language), () => config.LibreTranslateSource = code));
+                }
+                Find.WindowStack.Add(new FloatMenu(options));
+            }
+            DrawApiConnectionTestButton(right, config, canEdit);
         }
 
         private static string ApiProviderDisplayName(TranslatorProvider provider)
@@ -313,10 +373,16 @@ namespace AutoTranslator_Core
             TooltipHandler.TipRegion(eyeRect, visible ? WfText("隐藏 API Key", "Hide API Key")
                 : WfText("显示 API Key", "Show API Key"));
 
-            string key = config.Key ?? string.Empty;
-            config.Key = visible ? Widgets.TextField(inputRect, key) : DrawMaskedApiKeyField(inputRect, key);
-            if (string.IsNullOrEmpty(config.Key))
-                Widgets.Label(inputRect, "  " + "ATC_PasteKey".Translate());
+            bool libre = config.Provider == TranslatorProvider.LibreTranslate;
+            string key = (libre ? config.LibreTranslateKey : config.Key) ?? string.Empty;
+            string edited = visible ? Widgets.TextField(inputRect, key) : DrawMaskedApiKeyField(inputRect, key);
+            if (!AutoTranslatorSettings.IsRunning)
+            {
+                if (libre) config.LibreTranslateKey = edited;
+                else config.Key = edited;
+            }
+            if (string.IsNullOrEmpty(edited))
+                Widgets.Label(inputRect, "  " + (libre ? WfText("可选", "Optional") : "ATC_PasteKey".Translate().ToString()));
         }
 
         private static string DrawMaskedApiKeyField(Rect rect, string key)
@@ -473,6 +539,10 @@ namespace AutoTranslator_Core
             else if (!canRequest)
                 TooltipHandler.TipRegion(testRect, WfText(
                     "等当前任务结束后再测试连接。", "Wait for the current task to finish before testing."));
+            else if (config.Provider == TranslatorProvider.LibreTranslate)
+                TooltipHandler.TipRegion(testRect, WfText(
+                    "把一句固定的问候语发给选定的 LibreTranslate 服务，检查能否收到译文。",
+                    "Send a short greeting to the selected LibreTranslate service and check for a translation."));
         }
 
         private void DrawOutputTokenLimitControl(Rect row, ApiKeyConfig config, bool canEdit, float labelWidth)
@@ -776,8 +846,8 @@ namespace AutoTranslator_Core
             }
             TooltipHandler.TipRegion(modNameRect, !modelReady
                 ? WfText("未配置大模型", "No language model configured")
-                : WfText("翻译工作台中可见的 Mod 名称，译名与原名一起显示。会消耗大模型用量，已有译名会保存在本地。",
-                    "Translate visible Mod names in the workbench and display both names. Uses model tokens; translations are cached locally."));
+                : WfText("翻译工作台中可见的 Mod 名称，译名与原名一起显示。使用大模型时会消耗 Token，已有译名保存在本地。",
+                    "Translate visible Mod names in the workbench and display both names. Language model calls use tokens. Translations are cached locally."));
 
             if (WorkflowUiStyle.ToggleButton(reviewRect, reviewLabel, Settings.EnableOneClickAiReview, canEdit))
             {
@@ -791,8 +861,8 @@ namespace AutoTranslator_Core
             if (WorkflowUiStyle.Button(dictionaryRect, dictionaryLabel, WorkflowButtonStyle.Accent))
                 Find.WindowStack.Add(new Window_ReferenceDictionary());
             TooltipHandler.TipRegion(dictionaryRect, WfText(
-                "查看自带词条，也可以添加或修改常用词的译法。只影响之后的翻译。",
-                "View included terms, or add and edit preferred translations. Changes apply to future translations."));
+                "搜索、编辑和停用词条，或批量删除自建词条。只影响之后的大模型翻译。",
+                "Search, edit or disable entries and delete custom entries in bulk. Changes affect future language model translations only."));
         }
 
         private static Rect DrawSettingsSectionBody(Rect panel, bool drawRail = true)
@@ -1272,9 +1342,9 @@ namespace AutoTranslator_Core
         {
             bool canEdit = !AutoTranslatorSettings.IsRunning;
             bool enabled = Settings.EnableTranslationUsageBudget;
-            long characters = Math.Min(
-                10000000L,
-                Math.Max(100000L, Settings.TranslationBudgetSourceCharactersPerRun));
+            const long minimum = AutoTranslatorSettings.MinimumTranslationBudgetTokens;
+            const long maximum = AutoTranslatorSettings.MaximumTranslationBudgetTokens;
+            long tokens = Math.Min(maximum, Math.Max(minimum, Settings.TranslationBudgetTokensPerRun));
 
             Rect panel = l.GetRect(102f);
             Rect content = DrawSettingsSectionBody(panel, drawRail);
@@ -1287,42 +1357,43 @@ namespace AutoTranslator_Core
             TooltipHandler.TipRegion(enableRect, "ATC_UsageBudget_EnableTooltip".Translate());
 
             GUI.color = canEdit && enabled ? Color.white : Color.grey;
-            Rect characterRow = new Rect(content.x, enableRect.yMax + 2f, content.width, 30f);
-            Rect characterRect = DrawInlineLabeledControl(characterRow,
-                WfText("本次任务用量上限", "Per-run usage limit"), 620f, 210f);
+            Rect tokenRow = new Rect(content.x, enableRect.yMax + 2f, content.width, 30f);
+            Rect tokenRect = DrawInlineLabeledControl(tokenRow,
+                WfText("本轮 Token 上限", "Token limit per run"), 620f, 210f);
+            bool previousGuiEnabled = GUI.enabled;
+            GUI.enabled = previousGuiEnabled && canEdit && enabled;
             float sliderValue = Widgets.HorizontalSlider(
-                characterRect,
-                characters,
-                100000f,
-                10000000f,
+                tokenRect,
+                tokens,
+                minimum,
+                maximum,
                 false,
-                "ATC_UsageBudget_Characters".Translate(FormatUsageCharacterCount(characters)),
-                FormatUsageCharacterCount(100000L),
-                FormatUsageCharacterCount(10000000L));
-            characters = Math.Max(100000L, (long)Math.Round(sliderValue / 100000f) * 100000L);
+                "ATC_UsageBudget_Tokens".Translate(FormatUsageTokenCount(tokens)),
+                FormatUsageTokenCount(minimum),
+                FormatUsageTokenCount(maximum));
+            GUI.enabled = previousGuiEnabled;
+            tokens = Math.Max(minimum, (long)Math.Round(sliderValue / minimum) * minimum);
 
             Text.Font = GameFont.Tiny;
             GUI.color = WorkflowUiStyle.MutedText;
-            Widgets.Label(new Rect(content.x, characterRow.yMax + 3f, content.width, 24f),
+            Widgets.Label(new Rect(content.x, tokenRow.yMax + 3f, content.width, 24f),
                 "ATC_UsageBudget_Notice".Translate());
             Text.Font = GameFont.Small;
 
             if (canEdit)
             {
                 Settings.EnableTranslationUsageBudget = enabled;
-                Settings.TranslationBudgetSourceCharactersPerRun = characters;
-                Settings.TranslationBudgetEstimatedTokensPerRun = Math.Max(
-                    1000L,
-                    (characters * 5L + 8L) / 9L);
+                if (enabled) Settings.TranslationBudgetTokensPerRun = tokens;
             }
             GUI.color = Color.white;
         }
 
-        private static string FormatUsageCharacterCount(long count)
+        private static string FormatUsageTokenCount(long count)
         {
-            return count > 10000L
+            string chinese = count >= 10000L
                 ? (count / 10000d).ToString("0.##", CultureInfo.InvariantCulture) + "万"
                 : count.ToString(CultureInfo.InvariantCulture);
+            return WfText(chinese, count.ToString("N0", CultureInfo.InvariantCulture));
         }
 
         private static string GetLogLevelLabel(AtcLogLevel level)

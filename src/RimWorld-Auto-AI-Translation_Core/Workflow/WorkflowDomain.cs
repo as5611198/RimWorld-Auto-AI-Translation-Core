@@ -92,7 +92,9 @@ namespace AutoTranslator_Core.Workflow
         Running = 0,
         Completed = 1,
         Cancelled = 2,
-        Failed = 3
+        Failed = 3,
+        UsageLimitReached = 4,
+        TokenUsageUnavailable = 5
     }
 
     public enum AnalysisResultFreshness : byte

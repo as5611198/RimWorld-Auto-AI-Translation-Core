@@ -98,6 +98,7 @@ namespace AutoTranslator_Core
                 if (!Player2LocalApi.TryGetGameClientId(gameClientId, out id))
                     throw new InvalidOperationException("Player2 requires this mod's Game Client ID.");
                 headers.Add("player2-game-key", id);
+                headers.Add("Accept", "application/json");
                 return headers;
             }
             string key = (apiKey ?? string.Empty).Trim();

@@ -290,6 +290,15 @@ namespace AutoTranslator_Core.Workflow
                 mod.Name ?? mod.PackageId ?? string.Empty);
         }
 
+        internal List<string> GetEditorCandidateIds(string modIdentity, string targetLanguage,
+            string search, CandidateClassification? classification, int translationFilter,
+            bool requireManualClassification)
+        {
+            EnsureDatabaseInitialized();
+            return _repository.GetEditorCandidateIds(modIdentity, targetLanguage, search, classification,
+                translationFilter, requireManualClassification);
+        }
+
         public WorkflowEditorSnapshot GetEditorSnapshot(
             string modIdentity,
             string packageId,

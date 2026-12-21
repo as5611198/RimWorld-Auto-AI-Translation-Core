@@ -14,17 +14,33 @@ namespace AutoTranslator_Core
             out string failureReason,
             out string failureDetail)
         {
+            sanitized = SanitizeTranslationResult(translated, sourceText);
+            return TryValidateTranslatedValue(sanitized, sourceText, out failureReason, out failureDetail);
+        }
+
+        internal static bool CanApplyLiteralTranslationEdit(string existing, string translated, string sourceText)
+        {
+            if (TrySplitGrammarRule(sourceText, out _, out _, out _) &&
+                (IsUntranslatableGrammarRule(sourceText) ||
+                 !TrySplitGrammarRule(existing, out string existingPrefix, out _, out _) ||
+                 !translated.StartsWith(existingPrefix, StringComparison.Ordinal)))
+                return false;
+            return TryValidateTranslatedValue(translated, sourceText, out _, out _);
+        }
+
+        private static bool TryValidateTranslatedValue(
+            string translated, string sourceText, out string failureReason, out string failureDetail)
+        {
             failureReason = string.Empty;
             failureDetail = string.Empty;
-            sanitized = SanitizeTranslationResult(translated, sourceText);
-            if (string.IsNullOrWhiteSpace(sanitized))
+            if (string.IsNullOrWhiteSpace(translated))
             {
                 failureReason = TranslationValidationReasons.EmptyResponse;
                 failureDetail = "The provider returned an empty or unusable translation.";
                 return false;
             }
 
-            if (HasTranslatableTitleTagMismatch(sanitized, sourceText))
+            if (HasTranslatableTitleTagMismatch(translated, sourceText))
             {
                 AddValidationStat(s => s.ProtectedTokenMismatchFallback++);
                 failureReason = TranslationValidationReasons.TitleTagMismatch;
@@ -32,7 +48,7 @@ namespace AutoTranslator_Core
                 return false;
             }
 
-            if (TryDescribeTokenMismatch(sanitized, sourceText, ProtectedTokenRegex, 0, out string tokenDetail))
+            if (TryDescribeTokenMismatch(translated, sourceText, ProtectedTokenRegex, 0, out string tokenDetail))
             {
                 AddValidationStat(s => s.ProtectedTokenMismatchFallback++);
                 failureReason = TranslationValidationReasons.ProtectedTokenMismatch;
@@ -40,7 +56,7 @@ namespace AutoTranslator_Core
                 return false;
             }
 
-            if (TryDescribeTokenMismatch(sanitized, sourceText, FormatArgumentRegex, 1, out string formatDetail))
+            if (TryDescribeTokenMismatch(translated, sourceText, FormatArgumentRegex, 1, out string formatDetail))
             {
                 AddValidationStat(s => s.ProtectedTokenMismatchFallback++);
                 failureReason = TranslationValidationReasons.FormatArgumentMismatch;

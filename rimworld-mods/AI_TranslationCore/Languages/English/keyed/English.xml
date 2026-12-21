@@ -122,7 +122,8 @@
   <ATC_ApiFailureCategory_Http>the provider returned an HTTP error</ATC_ApiFailureCategory_Http>
   <ATC_ApiFailureCategory_InvalidResponse>the provider responded, but the content was not a usable translation result</ATC_ApiFailureCategory_InvalidResponse>
   <ATC_ApiFailureCategory_Configuration>no enabled API or model is available for this task tier</ATC_ApiFailureCategory_Configuration>
-  <ATC_ApiFailureCategory_BudgetDenied>the local usage limit configured for this translation run has been reached, so the task is paused</ATC_ApiFailureCategory_BudgetDenied>
+  <ATC_ApiFailureCategory_BudgetDenied>This translation run has reached its token limit. If you want to continue, start translation again.</ATC_ApiFailureCategory_BudgetDenied>
+  <ATC_UsageBudget_MissingUsage>The API did not report complete token usage, so no further requests were sent. If you want to continue, turn off the local token limit and start translation again.</ATC_UsageBudget_MissingUsage>
   <ATC_ApiFailureCategory_Cancelled>the request was cancelled by the user</ATC_ApiFailureCategory_Cancelled>
   <ATC_ApiFailureCategory_Transport>the network connection or request transport failed</ATC_ApiFailureCategory_Transport>
   <ATC_ApiResponse_None>no response</ATC_ApiResponse_None>
@@ -762,10 +763,10 @@
   <ATC_Unresolved_ReasonPolicyReview>Agent prediction requested manual review</ATC_Unresolved_ReasonPolicyReview>
   <ATC_Unresolved_ReasonPolicyAgentFailure>Agent prediction classification failed</ATC_Unresolved_ReasonPolicyAgentFailure>
   <ATC_Unresolved_ReasonUnknown>Translation was rejected</ATC_Unresolved_ReasonUnknown>
-  <ATC_UsageBudget_Enable>Enable a usage limit for this translation run</ATC_UsageBudget_Enable>
-  <ATC_UsageBudget_EnableTooltip>Checks character and internal token budgets before sending a request; completed data is retained when the run pauses.</ATC_UsageBudget_EnableTooltip>
-  <ATC_UsageBudget_Characters>Maximum source characters for this run: {0}</ATC_UsageBudget_Characters>
-  <ATC_UsageBudget_Notice>The UI uses characters. The mod estimates tokens internally, records reported usage, and resumes after the budget is increased.</ATC_UsageBudget_Notice>
+  <ATC_UsageBudget_Enable>Enable a per-run token limit</ATC_UsageBudget_Enable>
+  <ATC_UsageBudget_EnableTooltip>Counts tokens reported by the API. New requests stop at the limit. Requests already sent may take the total past the limit.</ATC_UsageBudget_EnableTooltip>
+  <ATC_UsageBudget_Tokens>{0} tokens</ATC_UsageBudget_Tokens>
+  <ATC_UsageBudget_Notice>Each translation run starts at zero. Turn this off to remove the local token limit.</ATC_UsageBudget_Notice>
   <ATC_StructuredOutput_Label>Structured output</ATC_StructuredOutput_Label>
   <ATC_StructuredOutput_Tooltip>Auto uses the safest format supported by the provider and selected model. Manual overrides may fail on unsupported endpoints; format failures are not retried automatically.</ATC_StructuredOutput_Tooltip>
   <ATC_StructuredOutput_Effective>Effective: {0}</ATC_StructuredOutput_Effective>

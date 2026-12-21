@@ -682,10 +682,10 @@
   <ATC_Blacklist_DownloadSkipped>ブラックリスト対象のクラウドダウンロードを除外しました: {0}</ATC_Blacklist_DownloadSkipped>
   <ATC_Blacklist_DownloadBlockedStatus>クラウドダウンロード除外中</ATC_Blacklist_DownloadBlockedStatus>
   <ATC_Cloud_Btn_BatchBestTip>有効な導入済み Mod のうち、クラウドに対応翻訳があるものだけをダウンロードします。</ATC_Cloud_Btn_BatchBestTip>
-  <ATC_UsageBudget_Enable>今回の翻訳タスクに使用量上限を設定</ATC_UsageBudget_Enable>
-  <ATC_UsageBudget_EnableTooltip>送信前に予算を確認し、一時停止しても完了済みの結果を保持します。</ATC_UsageBudget_EnableTooltip>
-  <ATC_UsageBudget_Characters>今回処理する原文の最大文字数：{0}</ATC_UsageBudget_Characters>
-  <ATC_UsageBudget_Notice>画面では文字数を設定します。Token は内部で推定され、予算を増やした後に再開できます。</ATC_UsageBudget_Notice>
+  <ATC_UsageBudget_Enable>翻訳タスクのトークン上限を有効にする</ATC_UsageBudget_Enable>
+  <ATC_UsageBudget_EnableTooltip>API が返したトークン使用量を集計します。上限に達した時点で新規リクエストを止めます。送信済みのリクエストにより上限を超える場合があります。</ATC_UsageBudget_EnableTooltip>
+  <ATC_UsageBudget_Tokens>{0} トークン</ATC_UsageBudget_Tokens>
+  <ATC_UsageBudget_Notice>翻訳を開始するたびにゼロから集計します。オフにするとトークン上限が解除されます。</ATC_UsageBudget_Notice>
   <ATC_StructuredOutput_Label>Structured output</ATC_StructuredOutput_Label>
   <ATC_StructuredOutput_Tooltip>Auto selects the safest supported format. Unsupported manual overrides fail without an automatic paid retry.</ATC_StructuredOutput_Tooltip>
   <ATC_StructuredOutput_Effective>Effective: {0}</ATC_StructuredOutput_Effective>
@@ -734,7 +734,8 @@
   <ATC_ApiFailureCategory_Http>the provider returned an HTTP error</ATC_ApiFailureCategory_Http>
   <ATC_ApiFailureCategory_InvalidResponse>the provider responded, but the content was not a usable translation result</ATC_ApiFailureCategory_InvalidResponse>
   <ATC_ApiFailureCategory_Configuration>no enabled API or model is available for this task tier</ATC_ApiFailureCategory_Configuration>
-  <ATC_ApiFailureCategory_BudgetDenied>the local usage limit configured for this translation run has been reached, so the task is paused</ATC_ApiFailureCategory_BudgetDenied>
+  <ATC_ApiFailureCategory_BudgetDenied>今回の翻訳はトークンの上限に達しました。続ける場合は、もう一度翻訳を開始してください。</ATC_ApiFailureCategory_BudgetDenied>
+  <ATC_UsageBudget_MissingUsage>API からトークン使用量がすべて返されなかったため、後続のリクエストを停止しました。続ける場合は、トークン上限をオフにして翻訳を開始し直してください。</ATC_UsageBudget_MissingUsage>
   <ATC_ApiFailureCategory_Cancelled>the request was cancelled by the user</ATC_ApiFailureCategory_Cancelled>
   <ATC_ApiFailureCategory_Transport>the network connection or request transport failed</ATC_ApiFailureCategory_Transport>
   <ATC_ApiResponse_None>no response</ATC_ApiResponse_None>

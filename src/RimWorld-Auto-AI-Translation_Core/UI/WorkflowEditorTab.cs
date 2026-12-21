@@ -50,6 +50,9 @@ namespace AutoTranslator_Core
         private static bool _workflowEditorMultiSelectMode;
         private static readonly HashSet<string> _workflowEditorSelectedCandidateIds =
             new HashSet<string>(StringComparer.Ordinal);
+        private static readonly WorkflowListSelection _workflowEditorListSelection =
+            new WorkflowListSelection(_workflowEditorSelectedCandidateIds);
+        private static Task<List<string>> _workflowEditorSelectAllTask;
         private static string _workflowEditorTranslationBuffer = string.Empty;
         private static bool _workflowEditorRefreshRequested;
         private static bool _workflowEditorPreviouslyBusy;
@@ -94,11 +97,10 @@ namespace AutoTranslator_Core
             TooltipHandler.TipRegion(allMods, WfText("搜索所有已加载 Mod 的条目。",
                 "Search entries across all loaded mods."));
 
-            List<WorkflowModMetadataSnapshot> mods = _workflowModMetadataCache
-                .Where(mod => mod != null && !mod.IsProtectedSystemPackage &&
-                    (string.IsNullOrWhiteSpace(_workflowEditorModSearch) ||
+            List<WorkflowModMetadataSnapshot> mods = GetWorkflowEditorEditableMods()
+                .Where(mod => string.IsNullOrWhiteSpace(_workflowEditorModSearch) ||
                      (mod.DisplayName ?? string.Empty).IndexOf(_workflowEditorModSearch, StringComparison.OrdinalIgnoreCase) >= 0 ||
-                     (mod.PackageId ?? string.Empty).IndexOf(_workflowEditorModSearch, StringComparison.OrdinalIgnoreCase) >= 0))
+                     (mod.PackageId ?? string.Empty).IndexOf(_workflowEditorModSearch, StringComparison.OrdinalIgnoreCase) >= 0)
                 .OrderBy(mod => mod.DisplayName, StringComparer.CurrentCultureIgnoreCase)
                 .ToList();
             Rect outRect = new Rect(rect.x + 4f, allMods.yMax + 5f, rect.width - 8f, rect.yMax - allMods.yMax - 9f);
@@ -225,8 +227,11 @@ namespace AutoTranslator_Core
             Rect search = new Rect(rect.x + 7f, filterY,
                 separateFilters ? rect.width - 14f : rect.width * 0.46f, 27f);
             string searchLabel = WfText("搜索", "Search");
+            string replaceLabel = WfText("替换", "Replace");
             float searchButtonWidth = WorkflowUiStyle.ButtonWidth(searchLabel, GameFont.Tiny);
-            Rect searchButton = new Rect(search.xMax - searchButtonWidth, search.y, searchButtonWidth, search.height);
+            float replaceButtonWidth = WorkflowUiStyle.ButtonWidth(replaceLabel, GameFont.Tiny);
+            Rect replaceButton = new Rect(search.xMax - replaceButtonWidth, search.y, replaceButtonWidth, search.height);
+            Rect searchButton = new Rect(replaceButton.x - 5f - searchButtonWidth, search.y, searchButtonWidth, search.height);
             Rect searchField = new Rect(search.x, search.y, searchButton.x - search.x - 5f, search.height);
             GUI.SetNextControlName(WorkflowEditorTranslationSearchControl);
             _workflowEditorSearchDraft = Widgets.TextField(searchField, _workflowEditorSearchDraft);
@@ -235,6 +240,11 @@ namespace AutoTranslator_Core
                 "Press Enter or click Search. Search source text, translations, entry keys, and source file paths."));
             if (WorkflowUiStyle.Button(searchButton, searchLabel, WorkflowButtonStyle.Accent, font: GameFont.Tiny))
                 SubmitWorkflowEditorSearch();
+            if (WorkflowUiStyle.Button(replaceButton, replaceLabel, WorkflowButtonStyle.Quiet,
+                    CanOpenWorkflowEditorReplacement(), GameFont.Tiny))
+                TryOpenWorkflowEditorReplacement();
+            TooltipHandler.TipRegion(replaceButton,
+                WfText("批量替换已有译文（Ctrl+H）", "Replace text in saved translations (Ctrl+H)"));
             Rect classification = separateFilters
                 ? new Rect(search.x, search.yMax + 4f, (search.width - 7f) / 2f, 27f)
                 : new Rect(search.xMax + 7f, filterY, rect.width * 0.25f, 27f);
@@ -318,12 +328,22 @@ namespace AutoTranslator_Core
                 rect.width - 4f,
                 rect.height - headerHeight - paginationHeight - 3f);
             Rect view = new Rect(0f, 0f, outRect.width - 16f, Mathf.Max(outRect.height, items.Count * rowHeight));
+            float maximumScroll = view.height - outRect.height;
+            _workflowEditorCandidateScroll.y = Mathf.Clamp(_workflowEditorCandidateScroll.y, 0f, maximumScroll);
+            bool canSelect = multiSelect && GUI.enabled && !AutoTranslatorSettings.IsRunning &&
+                             _workflowEditorSelectAllTask == null;
+            _workflowEditorListSelection.Update(canSelect);
+            _workflowEditorListSelection.AutoScroll(outRect, items, item => item.CandidateId,
+                rowHeight, maximumScroll, ref _workflowEditorCandidateScroll);
             Widgets.BeginScrollView(outRect, ref _workflowEditorCandidateScroll, view);
             for (int i = 0; i < items.Count; i++)
             {
                 WorkflowCandidateEditorItem item = items[i];
                 Rect row = new Rect(0f, i * rowHeight, view.width, rowHeight);
                 if (row.yMax < _workflowEditorCandidateScroll.y || row.y > _workflowEditorCandidateScroll.y + outRect.height) continue;
+                Rect selectionMark = new Rect(row.x + 4f, row.y + 2f, 25f, row.height - 4f);
+                if (multiSelect)
+                    _workflowEditorListSelection.Handle(selectionMark, item.CandidateId, canSelect);
                 bool selected = multiSelect
                     ? _workflowEditorSelectedCandidateIds.Contains(item.CandidateId)
                     : string.Equals(_workflowEditorSelectedCandidateId, item.CandidateId, StringComparison.Ordinal);
@@ -338,12 +358,7 @@ namespace AutoTranslator_Core
                     GetTranslationStateLabel(item)
                 };
                 if (multiSelect)
-                {
-                    bool checkedValue = selected;
-                    Widgets.Checkbox(new Vector2(row.x + 4f, row.y + 7f), ref checkedValue, 20f);
-                    if (checkedValue != selected)
-                        SetWorkflowEditorCandidateSelected(item.CandidateId, checkedValue);
-                }
+                    WorkflowListSelection.DrawMark(selectionMark, selected, canSelect);
                 float cellX = row.x + 5f + selectionWidth;
                 bool previousWordWrap = Text.WordWrap;
                 Text.WordWrap = false;
@@ -379,7 +394,7 @@ namespace AutoTranslator_Core
                 }
                 Rect rowClickRect = new Rect(row.x + selectionWidth, row.y,
                     row.width - selectionWidth, row.height);
-                if (Widgets.ButtonInvisible(rowClickRect))
+                if ((!multiSelect || canSelect) && Widgets.ButtonInvisible(rowClickRect))
                 {
                     if (multiSelect)
                         SetWorkflowEditorCandidateSelected(item.CandidateId, !selected);
@@ -406,10 +421,11 @@ namespace AutoTranslator_Core
                 rect.x + 2f,
                 rect.yMax - paginationHeight - 1f,
                 rect.width - 4f,
-                paginationHeight), multiSelect);
+                paginationHeight), multiSelect, items);
         }
 
-        private static void DrawWorkflowEditorPagination(Rect rect, bool multiSelect)
+        private static void DrawWorkflowEditorPagination(Rect rect, bool multiSelect,
+            List<WorkflowCandidateEditorItem> items)
         {
             int totalItems = _workflowEditorSnapshot?.TotalCount ?? 0;
             int pageCount = totalItems == 0
@@ -492,17 +508,34 @@ namespace AutoTranslator_Core
 
             if (multiSelect)
             {
+                float actionY = y + height + gap;
+                bool selectingAll = _workflowEditorSelectAllTask != null;
+                bool canSelect = !selectingAll && !AutoTranslatorSettings.IsRunning;
+                string selectAllLabel = selectingAll
+                    ? WfText("正在全选…", "Selecting…")
+                    : WfText("全选", "Select all");
+                Rect selectAllRect = new Rect(rect.x + gap, actionY,
+                    WorkflowUiStyle.ButtonWidth(selectAllLabel, GameFont.Tiny), height);
+                bool hasUnselected = totalItems > _workflowEditorSelectedCandidateIds.Count ||
+                    items.Any(item => !_workflowEditorSelectedCandidateIds.Contains(item.CandidateId));
+                if (WorkflowUiStyle.Button(selectAllRect, selectAllLabel, WorkflowButtonStyle.Quiet,
+                        canSelect && hasUnselected, GameFont.Tiny))
+                    SelectAllWorkflowEditorCandidates(items, totalItems);
+                TooltipHandler.TipRegion(selectAllRect, WfText(
+                    "选中当前筛选结果中的所有条目，包括其他页。",
+                    "Select all entries matching the current filters, including other pages."));
+
                 int selectedCount = _workflowEditorSelectedCandidateIds.Count;
                 string batchLabel = WfText("AI 批量翻译", "AI batch translate") + " (" + selectedCount + ")";
                 float batchButtonWidth = WorkflowUiStyle.ButtonWidth(batchLabel, GameFont.Tiny);
-                Rect batchRect = new Rect(rect.xMax - batchButtonWidth - gap, y + height + gap,
+                Rect batchRect = new Rect(rect.xMax - batchButtonWidth - gap, actionY,
                     batchButtonWidth, height);
                 bool modelReady = AutoTranslatorAPI.HasUsableWorkflowConfiguration(TranslationTaskTier.Bulk);
                 if (WorkflowUiStyle.Button(
                         batchRect,
                         batchLabel,
                         WorkflowButtonStyle.Primary,
-                        selectedCount > 0 && !AutoTranslatorSettings.IsRunning && modelReady,
+                        selectedCount > 0 && canSelect && modelReady,
                         GameFont.Tiny))
                     StartWorkflowEditorAiTranslation(
                         _workflowEditorSelectedModIdentity, _workflowEditorSelectedCandidateIds.ToList(), true);
@@ -726,6 +759,8 @@ namespace AutoTranslator_Core
 
         private static void ToggleWorkflowEditorSelectionMode()
         {
+            _workflowEditorListSelection.StopDrag();
+            _workflowEditorSelectAllTask = null;
             if (_workflowEditorMultiSelectMode)
             {
                 if (_workflowEditorSelectedCandidateIds.Count == 1)
@@ -779,6 +814,57 @@ namespace AutoTranslator_Core
             if (string.IsNullOrWhiteSpace(candidateId)) return;
             if (selected) _workflowEditorSelectedCandidateIds.Add(candidateId);
             else _workflowEditorSelectedCandidateIds.Remove(candidateId);
+        }
+
+        private static async void SelectAllWorkflowEditorCandidates(
+            List<WorkflowCandidateEditorItem> items, int totalItems)
+        {
+            _workflowEditorListSelection.StopDrag();
+            string[] pageIds = items.Select(item => item.CandidateId).ToArray();
+            if (pageIds.Length >= totalItems)
+            {
+                _workflowEditorSelectedCandidateIds.UnionWith(pageIds);
+                return;
+            }
+
+            Task<List<string>> request = null;
+            List<string> matchingIds = null;
+            string error = null;
+            try
+            {
+                WorkflowBackend backend = WorkflowBackendRuntime.GetOrCreate();
+                string modIdentity = _workflowEditorSelectedModIdentity;
+                string targetLanguage = _workflowEditorTargetLanguage;
+                string search = _workflowEditorCandidateSearch;
+                CandidateClassification? classification = GetWorkflowEditorClassificationQuery();
+                int translationFilter = (int)_workflowEditorTranslationFilter;
+                bool requireManualClassification =
+                    _workflowEditorClassificationFilter == WorkflowEditorClassificationFilter.ManualClassified;
+                request = Task.Run(() => backend.GetEditorCandidateIds(modIdentity, targetLanguage,
+                    search, classification, translationFilter, requireManualClassification));
+                _workflowEditorSelectAllTask = request;
+                matchingIds = await request.ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                error = ex.GetBaseException().Message;
+            }
+
+            ATC_Dispatcher.RunOnMainThread(() =>
+            {
+                if (_workflowEditorSelectAllTask != request) return;
+                _workflowEditorSelectAllTask = null;
+                if (matchingIds != null)
+                {
+                    _workflowEditorSelectedCandidateIds.UnionWith(matchingIds);
+                    // Single-entry edits can leave a row in the current page snapshot.
+                    _workflowEditorSelectedCandidateIds.UnionWith(pageIds);
+                    return;
+                }
+                string message = WfText("全选失败", "Could not select all entries") + "\n" + error;
+                AutoTranslatorSettings.AddErrorLog(message);
+                Messages.Message(message, MessageTypeDefOf.RejectInput, false);
+            });
         }
 
         private static void StartWorkflowEditorAiTranslation(
@@ -841,6 +927,45 @@ namespace AutoTranslator_Core
         {
             return (_workflowEditorSnapshot?.Candidates ?? new List<WorkflowCandidateEditorItem>())
                 .Take(WorkflowEditorPageSize).ToList();
+        }
+
+        private static IEnumerable<WorkflowModMetadataSnapshot> GetWorkflowEditorEditableMods()
+        {
+            return _workflowModMetadataCache.Where(mod => mod != null && !mod.IsProtectedSystemPackage);
+        }
+
+        private static bool CanOpenWorkflowEditorReplacement()
+        {
+            return !AutoTranslatorSettings.IsRunning &&
+                (_workflowEditorAllMods ? GetWorkflowEditorEditableMods().Any() :
+                    !string.IsNullOrEmpty(_workflowEditorSelectedModIdentity));
+        }
+
+        internal static bool IsWorkflowEditorReplaceShortcut()
+        {
+            Event input = Event.current;
+            return AutoTranslatorSettings.ActiveTab == AutoTranslatorSettings.EditorTabIndex &&
+                input != null && input.type == EventType.KeyDown && input.keyCode == KeyCode.H &&
+                input.control && !input.shift && !input.alt && string.IsNullOrEmpty(Input.compositionString);
+        }
+
+        internal static bool TryOpenWorkflowEditorReplacement()
+        {
+            if (!CanOpenWorkflowEditorReplacement()) return false;
+            var mods = GetWorkflowEditorEditableMods()
+                .Where(mod => _workflowEditorAllMods || mod.ModIdentity == _workflowEditorSelectedModIdentity)
+                .ToDictionary(mod => mod.ModIdentity, mod => mod.DisplayName, StringComparer.Ordinal);
+            if (mods.Count == 0) return false;
+
+            string scope = _workflowEditorAllMods ? WfText("全部 Mod", "All mods") : mods.Values.First();
+            Find.WindowStack.Add(new Window_WorkflowTranslationReplacement(
+                mods, scope, WorkflowRuntimeSettings.GetTargetLanguageFolder(), _workflowEditorSearchDraft,
+                () =>
+                {
+                    _workflowEditorRefreshRequested = true;
+                    _workflowOperationCompletionPendingRefresh = true;
+                }));
+            return true;
         }
 
         internal static bool IsWorkflowEditorSearchEnter(out bool translationSearchFocused)
@@ -937,8 +1062,7 @@ namespace AutoTranslator_Core
             string selectedPackageId = _workflowEditorSelectedModPackageId;
             string selectedDisplayName = _workflowEditorSelectedModDisplayName;
             string[] allModIdentities = _workflowEditorAllMods
-                ? _workflowModMetadataCache.Where(mod => !mod.IsProtectedSystemPackage)
-                    .Select(mod => mod.ModIdentity).ToArray()
+                ? GetWorkflowEditorEditableMods().Select(mod => mod.ModIdentity).ToArray()
                 : null;
             string search = _workflowEditorCandidateSearch;
             CandidateClassification? classification = GetWorkflowEditorClassificationQuery();
@@ -967,12 +1091,14 @@ namespace AutoTranslator_Core
         private static void ResetWorkflowEditorQuery()
         {
             _workflowEditorPageIndex = 0;
+            _workflowEditorSelectAllTask = null;
             _workflowEditorSelectedCandidateIds.Clear();
             RequestWorkflowEditorPage();
         }
 
         private static void RequestWorkflowEditorPage()
         {
+            _workflowEditorListSelection.StopDrag();
             _workflowEditorQueryVersion++;
             _workflowEditorSnapshot = null;
             _workflowEditorLoadError = string.Empty;
@@ -1007,6 +1133,15 @@ namespace AutoTranslator_Core
                     if (!preserveFilterSnapshot) _workflowEditorRefreshRequested = true;
                     else if (!_workflowEditorPreviouslyBusy) _workflowEditorSuppressNextIdleRefresh = false;
                     _workflowOperationCompletionPendingRefresh = true;
+                });
+            }
+            catch (WorkflowTokenBudgetStoppedException ex)
+            {
+                ATC_Dispatcher.RunOnMainThread(() =>
+                {
+                    _workflowEditorRefreshRequested = true;
+                    _workflowOperationCompletionPendingRefresh = true;
+                    ShowWorkflowTranslationStopped(ex.Message);
                 });
             }
             catch (OperationCanceledException)

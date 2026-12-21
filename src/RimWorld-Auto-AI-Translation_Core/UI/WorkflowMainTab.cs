@@ -935,7 +935,14 @@ namespace AutoTranslator_Core
                 bool usesPerRunResult = last.Kind == WorkflowTaskKind.AiReview ||
                                         last.Kind == WorkflowTaskKind.AiTranslation ||
                                         last.Kind == WorkflowTaskKind.OneClickTranslation;
-                string perRunDetail = last.State == WorkflowRunState.Failed &&
+                bool usageLimitReached = last.State == WorkflowRunState.UsageLimitReached;
+                bool tokenUsageUnavailable = last.State == WorkflowRunState.TokenUsageUnavailable;
+                string stateLabel = usageLimitReached
+                    ? WfText("已达到 Token 上限", "Token limit reached")
+                    : tokenUsageUnavailable
+                        ? WfText("接口未返回 Token 用量", "Token usage unavailable")
+                        : last.State.ToString();
+                string perRunDetail = (last.State == WorkflowRunState.Failed || usageLimitReached || tokenUsageUnavailable) &&
                                       !string.IsNullOrWhiteSpace(last.ErrorText)
                     ? last.ErrorText
                     : last.Detail;
@@ -955,9 +962,9 @@ namespace AutoTranslator_Core
                 string analysisElapsed = last.FormatAnalysisElapsed();
                 if (!string.IsNullOrEmpty(analysisElapsed)) analysisElapsed += "\n";
                 return WfText(
-                    $"当前无任务\n最近任务：{last.DisplayName}\n终态：{last.State}　完成：{last.CompletedUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss}\n{analysisElapsed}{resultLineZh}" +
+                    $"当前无任务\n最近任务：{last.DisplayName}\n终态：{stateLabel}　完成：{last.CompletedUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss}\n{analysisElapsed}{resultLineZh}" +
                     (appendSeparateError ? "\n错误：" + last.ErrorText : string.Empty),
-                    $"No active task\nLast: {last.DisplayName}\nState: {last.State}  Completed: {last.CompletedUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss}\n{analysisElapsed}{resultLineEn}" +
+                    $"No active task\nLast: {last.DisplayName}\nState: {stateLabel}  Completed: {last.CompletedUtc.ToLocalTime():yyyy-MM-dd HH:mm:ss}\n{analysisElapsed}{resultLineEn}" +
                     (appendSeparateError ? "\nError: " + last.ErrorText : string.Empty));
             }
             string state = task.IsCancellationRequested
@@ -1143,6 +1150,10 @@ namespace AutoTranslator_Core
             return WorkflowUiStyle.ToggleButton(rect, label, selected, enabled);
         }
 
+        private static bool HasLibreTranslateProvider() =>
+            Settings?.ApiConfigs?.Any(config => config?.Provider == TranslatorProvider.LibreTranslate &&
+                AutoTranslatorAPI.IsConfigReady(config)) == true;
+
         private void DrawWorkflowActions(Rect rect, bool busy)
         {
             List<ModMetaData> selectedMods = GetSelectedWorkflowMods();
@@ -1155,6 +1166,7 @@ namespace AutoTranslator_Core
             bool oneClickReviewEnabled = Settings.EnableOneClickAiReview;
             bool reviewModelReady = AutoTranslatorAPI.HasUsableWorkflowConfiguration(TranslationTaskTier.Standard, review: true);
             bool translationModelReady = AutoTranslatorAPI.HasUsableWorkflowConfiguration(TranslationTaskTier.Bulk);
+            bool libre = HasLibreTranslateProvider();
             string[] labels =
             {
                 WfText("分析", "Analyze"),
@@ -1170,7 +1182,10 @@ namespace AutoTranslator_Core
                 UIInterceptionModeController.LegacySelected
                     ? WfText("补齐所选 Mod 的本地 XML 分析结果。", "Complete local XML analysis for selected mods.")
                     : WfText("补齐所选 Mod 的本地 XML／DLL 分析结果。", "Complete local XML/DLL analysis for selected mods."),
-                WfText("只估算所选 Mod 的 Token，不调用模型。", "Estimate tokens without calling the model."),
+                libre
+                    ? WfText("只估算使用大模型时的 Token，不发送请求。此估算不适用于 LibreTranslate。",
+                        "Estimate language model tokens without sending requests. This estimate does not apply to LibreTranslate.")
+                    : WfText("只估算所选 Mod 的 Token，不调用模型。", "Estimate tokens without calling the model."),
                 WfText("使用 AI 复核所选 Mod 的条目分类。", "Use AI to review classifications for selected mods."),
                 WfText("翻译当前需要翻译且尚无有效译文的条目；首次缺少译文状态同步时会自动补一次。", "Translate needed entries without a valid translation; the initial translation-state sync runs automatically when required."),
                 oneClickReviewEnabled
@@ -1200,6 +1215,9 @@ namespace AutoTranslator_Core
                 bool noReviewModel = requiresReviewModel && !reviewModelReady &&
                     AutoTranslatorAPI.HasUsableWorkflowConfiguration(TranslationTaskTier.Standard);
                 TooltipHandler.TipRegion(button, modelReady ? tooltips[i]
+                    : noReviewModel && libre
+                        ? WfText("LibreTranslate 只负责翻译。请关闭一键翻译的 AI 复核，或另配一个可复核的大模型。",
+                            "LibreTranslate only translates. Turn off AI review for one-click translation or configure a language model for review.")
                     : noReviewModel
                         ? WfText("未配置可用于复核的大模型", "No language model configured for review")
                         : WfText("未配置大模型", "No language model configured"));
@@ -1287,6 +1305,7 @@ namespace AutoTranslator_Core
                   "), skipping entries with saved results.\n"
                 : string.Empty;
             string translationStepNumber = reviewEnabled ? "3. " : "2. ";
+            bool libre = HasLibreTranslateProvider();
             string message = WfText(
                 forceWarning +
                 "一键翻译将对当前选择的 " + frozenSelection.Count + " 个 Mod 自动依次执行：\n\n" +
@@ -1295,7 +1314,8 @@ namespace AutoTranslator_Core
                 (reviewEnabled ? string.Empty : "AI 复核已关闭。\n\n") +
                 "若当前语言尚未完成首次译文状态同步，进入 AI 翻译前会自动同步一次；已有同步记录时不会重复执行。\n\n" +
                 "处理时间取决于 Mod 数量、条目数量和网络状况，可能需要较长时间。" +
-                "模型请求会产生 Token 用量。\n\n" +
+                (libre ? "LibreTranslate 不消耗大模型 Token。其他模型请求仍会产生 Token 用量。\n\n"
+                    : "模型请求会产生 Token 用量。\n\n") +
                 "任务开始后可以点击“停止”请求终止；已经完成并保存的结果会保留。\n\n" +
                 "是否开始一键翻译？",
                 forceWarningEnglish +
@@ -1306,7 +1326,9 @@ namespace AutoTranslator_Core
                 (reviewEnabled ? string.Empty : "AI review is off.\n\n") +
                 "If the current language has never completed translation-state synchronization, it will run automatically once before AI translation; an existing synchronization record is reused.\n\n" +
                 "Processing time depends on the number of mods and entries and on network conditions, " +
-                "and may take a while. Model requests consume tokens.\n\n" +
+                "and may take a while. " +
+                (libre ? "LibreTranslate uses no language model tokens. Other model requests still consume tokens.\n\n"
+                    : "Model requests consume tokens.\n\n") +
                 "After the task starts, you can request cancellation with Stop; completed and saved results will be kept.\n\n" +
                 "Start one-click translation?");
 
@@ -1804,6 +1826,10 @@ namespace AutoTranslator_Core
                 if (logCompletion && (!(workflowTask is Task<AiStepEstimate> aiTask) || aiTask.Result.FailedCount == 0))
                     ATC_Dispatcher.RunOnMainThread(() => AutoTranslatorSettings.AddLog("✅ " + displayName));
             }
+            catch (WorkflowTokenBudgetStoppedException ex)
+            {
+                ATC_Dispatcher.RunOnMainThread(() => ShowWorkflowTranslationStopped(ex.Message));
+            }
             catch (OperationCanceledException)
             {
                 ATC_Dispatcher.RunOnMainThread(() =>
@@ -1820,6 +1846,15 @@ namespace AutoTranslator_Core
                 ATC_Dispatcher.RunOnMainThread(() =>
                     AutoTranslatorSettings.AddErrorLog(displayName + ": " + error));
             }
+        }
+
+        private static void ShowWorkflowTranslationStopped(string message)
+        {
+            AutoTranslatorSettings.AddWarningLog(message);
+            Find.WindowStack.Add(new Window_AtcDialog(
+                message, WfText("关闭", "Close"),
+                title: WfText("翻译已停止", "Translation stopped"),
+                initialSize: new Vector2(520f, 250f)));
         }
 
         private static async void StartWorkflowDryRun(List<string> selectedModIdentities)

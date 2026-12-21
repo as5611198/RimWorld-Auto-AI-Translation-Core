@@ -23,7 +23,7 @@ namespace AutoTranslator_Core
     // EN: This class manages the main workflow and state for AutoTranslatorMod.
     public partial class AutoTranslatorMod : Mod
     {
-        internal const string BuildVersion = "4.6.2612040203";
+        internal const string BuildVersion = "4.6.2612210433";
         private const string BuildVersionLogMessage = "Mod version " + BuildVersion;
 
         // 這個欄位保存 設定 的執行狀態或快取資料。
@@ -642,17 +642,14 @@ namespace AutoTranslator_Core
         // EN: This method handles do settings window contents.
         public override void DoSettingsWindowContents(Rect inRect)
         {
-            Window_ModCatalogSync.OpenOnce();
-            EnsureNetworkDispatchReady();
-            AutoTranslatorAPI.MaintainModelFetchState();
-
-            SyncLanguageWithGame();
-
             Patch_GUI_Label_GUIContent.BypassInterceptor = true;
             try
             {
-
-
+                DrawDiagnosticExportHeader(inRect);
+                Window_ModCatalogSync.OpenOnce();
+                EnsureNetworkDispatchReady();
+                AutoTranslatorAPI.MaintainModelFetchState();
+                SyncLanguageWithGame();
                 string[] tabLabels =
                 {
                     "ATC_Tab_Cloud".Translate(),
@@ -660,7 +657,7 @@ namespace AutoTranslator_Core
                     "ATC_Tab_Editor".Translate(),
                     "ATC_Tab_Settings".Translate()
                 };
-                Rect tabRect = new Rect(inRect.x, inRect.y + 22f, inRect.width, 34f);
+                Rect tabRect = new Rect(inRect.x, inRect.y + 40f, inRect.width, 34f);
                 const float tabGap = 2f;
                 float tabWidth = (tabRect.width - tabGap * 3f) / 4f;
                 GameFont tabFont = tabLabels.Any(label => WorkflowUiStyle.ButtonWidth(label) > tabWidth)
@@ -688,6 +685,8 @@ namespace AutoTranslator_Core
                         HideApiKeys();
                     if (AutoTranslatorSettings.ActiveTab != AutoTranslatorSettings.WorkbenchTabIndex)
                         EndWorkflowSelectionGesture();
+                    if (AutoTranslatorSettings.ActiveTab != AutoTranslatorSettings.EditorTabIndex)
+                        _workflowEditorListSelection.StopDrag();
                     _lastActiveTab = AutoTranslatorSettings.ActiveTab;
                     if (AutoTranslatorSettings.ActiveTab == AutoTranslatorSettings.CloudTabIndex)
                     {

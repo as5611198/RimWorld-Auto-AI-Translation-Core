@@ -18,6 +18,9 @@ namespace AutoTranslator_Core.Workflow.AI
     public sealed class ModelInvocationRequest
     {
         public string Prompt { get; set; } = string.Empty;
+        // Plain text services receive just these ordered values, never the model prompt.
+        internal string[] TranslationSources { get; set; }
+        internal string TranslationLanguageFolder { get; set; }
         // Prefix boundary supplied by the prompt builder; null means no reliable split.
         public int? FixedPromptCharacters { get; set; }
         // Estimation is report-only. It must never determine a real provider request limit.

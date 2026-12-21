@@ -1,5 +1,7 @@
 using AutoTranslator_Core.Workflow.Persistence;
 using System;
+using System.Collections.Generic;
+using System.Linq;
 
 namespace AutoTranslator_Core.Workflow.Output
 {
@@ -32,25 +34,56 @@ namespace AutoTranslator_Core.Workflow.Output
                 throw new InvalidOperationException(
                     "Manual translation validation failed (" + failureReason + "): " + failureDetail);
             TranslationWriteTarget target = writeTarget ?? _output.Resolve(candidate, targetLanguage);
-            Guid operationId = _repository.CreatePendingFileOperation(
-                candidateId, targetLanguage, 1, TranslationOrigin.Manual,
-                target.RelativePath, target.EntryKey, sanitized);
+            SaveBatch(new[]
+            {
+                new TranslationOutputWrite
+                {
+                    Candidate = candidate,
+                    Target = target,
+                    Origin = TranslationOrigin.Manual,
+                    TranslatedText = sanitized
+                }
+            }, targetLanguage, markManualClassification: true);
+            AutoTranslatorSettings.AddDebugLog(
+                "workflow.manual-translation save complete candidate=" + candidateId);
+            return candidate.SourceDomain;
+        }
+
+        internal void SaveBatch(
+            IList<TranslationOutputWrite> writes, string targetLanguage, bool markManualClassification)
+        {
+            var pending = writes.Select(write => new PendingFileOperationRecord
+            {
+                CandidateId = write.Candidate.CandidateId,
+                TargetLanguage = targetLanguage,
+                OperationKind = 1,
+                TranslationOrigin = write.Origin,
+                RelativePath = write.Target.RelativePath,
+                EntryKey = write.Target.EntryKey,
+                DesiredText = write.TranslatedText
+            }).ToList();
+            _repository.CreatePendingFileOperations(pending);
             try
             {
-                _output.Write(candidate, targetLanguage, sanitized, TranslationOrigin.Manual, target);
-                _repository.CompletePendingTranslation(
-                    operationId, candidateId, targetLanguage, sanitized,
-                    TranslationOrigin.Manual, target.RelativePath, target.EntryKey,
-                    markManualClassification: true);
-                AutoTranslatorSettings.AddDebugLog(
-                    "workflow.manual-translation save complete candidate=" + candidateId);
+                _output.WriteBatch(writes, targetLanguage);
+                _repository.CompletePendingTranslations(pending.Select(operation => new PendingTranslationCompletion
+                {
+                    OperationId = operation.OperationId,
+                    CandidateId = operation.CandidateId,
+                    TargetLanguage = operation.TargetLanguage,
+                    TranslationText = operation.DesiredText,
+                    Origin = operation.TranslationOrigin,
+                    RelativePath = operation.RelativePath,
+                    EntryKey = operation.EntryKey,
+                    MarkManualClassification = markManualClassification
+                }).ToList());
             }
             catch (Exception ex)
             {
-                _repository.FailPendingFileOperation(operationId, ex);
+                foreach (PendingFileOperationRecord operation in pending)
+                    _repository.FailPendingFileOperation(operation.OperationId, ex);
                 throw;
             }
-            return candidate.SourceDomain;
         }
 
         public CandidateSourceDomain Delete(string candidateId)

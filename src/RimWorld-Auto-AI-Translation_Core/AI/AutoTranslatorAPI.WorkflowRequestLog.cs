@@ -72,7 +72,8 @@ namespace AutoTranslator_Core
                     if (error == null)
                         _returned++;
                     else if (cancellationRequested || error is OperationCanceledException ||
-                             failureKind == TranslationRequestFailureKind.Cancelled)
+                             failureKind == TranslationRequestFailureKind.Cancelled ||
+                             failureKind == TranslationRequestFailureKind.BudgetDenied)
                         _cancelled++;
                     else
                     {

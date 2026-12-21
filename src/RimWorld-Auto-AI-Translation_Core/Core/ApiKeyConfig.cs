@@ -42,6 +42,10 @@ namespace AutoTranslator_Core
         // EN: This field stores custom base URL runtime state or cached data.
         public string CustomBaseUrl = "";
         public string Player2GameClientId = "";
+        // Switching providers must never forward a model credential to a translation server.
+        public string LibreTranslateBaseUrl = "";
+        public string LibreTranslateKey = "";
+        public string LibreTranslateSource = "auto";
         // 這個欄位保存 Selected模型 的執行狀態或快取資料。
         // EN: This field stores selected model runtime state or cached data.
         public string SelectedModel = "";
@@ -106,6 +110,9 @@ namespace AutoTranslator_Core
                 if (legacyPlayer2Protocol) Provider = TranslatorProvider.Player2;
             }
             Scribe_Values.Look(ref Player2GameClientId, "Player2GameClientId", "");
+            Scribe_Values.Look(ref LibreTranslateBaseUrl, "LibreTranslateBaseUrl", "");
+            Scribe_Values.Look(ref LibreTranslateKey, "LibreTranslateKey", "");
+            Scribe_Values.Look(ref LibreTranslateSource, "LibreTranslateSource", "auto");
             Scribe_Values.Look(ref SelectedModel, "SelectedModel", "");
             Scribe_Values.Look(
                 ref AtcMaxOutputTokens,

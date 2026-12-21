@@ -659,10 +659,10 @@
   <ATC_Blacklist_DownloadSkipped>Облачная загрузка пропущена для заблокированного мода: {0}</ATC_Blacklist_DownloadSkipped>
   <ATC_Blacklist_DownloadBlockedStatus>Облачная загрузка заблокирована</ATC_Blacklist_DownloadBlockedStatus>
   <ATC_Cloud_Btn_BatchBestTip>Загружает только активные установленные моды, для которых уже есть подходящий перевод в облаке.</ATC_Cloud_Btn_BatchBestTip>
-  <ATC_UsageBudget_Enable>Ограничить расход для этой задачи перевода</ATC_UsageBudget_Enable>
-  <ATC_UsageBudget_EnableTooltip>Проверяет бюджет до отправки запроса и сохраняет готовые результаты при паузе.</ATC_UsageBudget_EnableTooltip>
-  <ATC_UsageBudget_Characters>Максимум исходных символов: {0}</ATC_UsageBudget_Characters>
-  <ATC_UsageBudget_Notice>Интерфейс использует символы. Токены оцениваются внутри; после увеличения бюджета задачу можно продолжить.</ATC_UsageBudget_Notice>
+  <ATC_UsageBudget_Enable>Ограничить число токенов на задачу перевода</ATC_UsageBudget_Enable>
+  <ATC_UsageBudget_EnableTooltip>Учитывает токены по отчётам API. При достижении лимита новые запросы прекращаются. Уже отправленные запросы могут превысить лимит.</ATC_UsageBudget_EnableTooltip>
+  <ATC_UsageBudget_Tokens>{0} токенов</ATC_UsageBudget_Tokens>
+  <ATC_UsageBudget_Notice>При каждом запуске отсчёт начинается с нуля. Отключите параметр, чтобы снять локальный лимит токенов.</ATC_UsageBudget_Notice>
   <ATC_StructuredOutput_Label>Structured output</ATC_StructuredOutput_Label>
   <ATC_StructuredOutput_Tooltip>Auto selects the safest supported format. Unsupported manual overrides fail without an automatic paid retry.</ATC_StructuredOutput_Tooltip>
   <ATC_StructuredOutput_Effective>Effective: {0}</ATC_StructuredOutput_Effective>
@@ -711,7 +711,8 @@
   <ATC_ApiFailureCategory_Http>the provider returned an HTTP error</ATC_ApiFailureCategory_Http>
   <ATC_ApiFailureCategory_InvalidResponse>the provider responded, but the content was not a usable translation result</ATC_ApiFailureCategory_InvalidResponse>
   <ATC_ApiFailureCategory_Configuration>no enabled API or model is available for this task tier</ATC_ApiFailureCategory_Configuration>
-  <ATC_ApiFailureCategory_BudgetDenied>the local usage limit configured for this translation run has been reached, so the task is paused</ATC_ApiFailureCategory_BudgetDenied>
+  <ATC_ApiFailureCategory_BudgetDenied>Достигнут лимит токенов для текущей задачи. Если хотите продолжить, запустите перевод снова.</ATC_ApiFailureCategory_BudgetDenied>
+  <ATC_UsageBudget_MissingUsage>API не вернул полные данные о токенах. Новые запросы остановлены. Чтобы продолжить, отключите локальный лимит токенов и снова запустите перевод.</ATC_UsageBudget_MissingUsage>
   <ATC_ApiFailureCategory_Cancelled>the request was cancelled by the user</ATC_ApiFailureCategory_Cancelled>
   <ATC_ApiFailureCategory_Transport>the network connection or request transport failed</ATC_ApiFailureCategory_Transport>
   <ATC_ApiResponse_None>no response</ATC_ApiResponse_None>

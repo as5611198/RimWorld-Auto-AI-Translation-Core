@@ -10,6 +10,8 @@
     <RootNamespace>RimWorld_Auto_AI_Translation_Core</RootNamespace>
     <AssemblyName>RimWorld_Auto_AI_Translation_Core</AssemblyName>
     <TargetFrameworkVersion>v4.8</TargetFrameworkVersion>
+    <AtcRimWorldVersion>1.5</AtcRimWorldVersion>
+    <AtcNewtonsoftJsonAssembly>$(AtcNewtonsoftJsonPackageDirectory)/lib/net45/Newtonsoft.Json.dll</AtcNewtonsoftJsonAssembly>
     <FileAlignment>512</FileAlignment>
     <Deterministic>true</Deterministic>
     <RimWorld15Dir Condition="'$(RimWorld15Dir)' == ''">$(MSBuildThisFileDirectory)..\app_294100\rimworld 1.5 data</RimWorld15Dir>
@@ -44,7 +46,8 @@
       <HintPath>$(RimWorld15Dir)\RimWorldWin64_Data\Managed\NAudio.dll</HintPath>
     </Reference>
     <Reference Include="Newtonsoft.Json, Version=13.0.0.0, Culture=neutral, PublicKeyToken=30ad4fe6b2a6aeed, processorArchitecture=MSIL">
-      <HintPath>..\packages\Newtonsoft.Json.13.0.4\lib\net45\Newtonsoft.Json.dll</HintPath>
+      <HintPath>$(AtcNewtonsoftJsonAssembly)</HintPath>
+      <Private>false</Private>
     </Reference>
     <Reference Include="Mono.Cecil, Version=0.11.6.0, Culture=neutral, PublicKeyToken=50cebf1cceb9d05e, processorArchitecture=MSIL">
       <HintPath>..\packages\Mono.Cecil.0.11.6\lib\net40\Mono.Cecil.dll</HintPath>

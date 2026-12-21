@@ -25,6 +25,7 @@
 | ATC-DES-000 | 历史背景 | [项目设计说明](../../DESIGN_NOTES.md) | XML 翻译、全局翻译记忆、翻译包、热重载和兼容性底线 | 4 |
 | ATC-DES-002 | 已废弃 | [Policy 云端判断加速契约](./v4-policy-analysis-cloud-contract.md) | 仅保留已否决的云分析历史方案，不得实施 | 99 |
 | ATC-DES-004 | 当前基准 | [云端上传标记与来源占比](./cloud-upload-labels.md) | AI/人工上传标记、本次上传条目占比、未知及外部来源、不再强制 AI 重建；汉化组精翻保持原逻辑 | 1 |
+| ATC-DES-005 | 当前基准 | [一键导出诊断日志](./diagnostic-log-export.md) | 标签页之外的固定导出入口、桌面 ZIP、游戏与 ATC 日志范围、构建及程序集信息、凭据脱敏 | 1 |
 
 辅助工程资料：
 
@@ -102,9 +103,15 @@
 
 当前已确认的覆盖关系：
 
+- ATC-DES-003 的[参考字典与 LibreTranslate](./v4-five-stage-independent-translation-workflow.md#2026-12-21-参考字典与-libretranslate)补充搜索、多选、批量删除和纯文本翻译接口的适用范围。内置词条保留编辑和停用，LibreTranslate 不参与 AI 复核和大模型 Token 计数。已发布[工坊版 4.6.2612210433](../reports/workshop-4.6.2612210433-delivery.md)，未经运行验证。
+
+- ATC-DES-003 的[本次翻译 Token 上限](./v4-five-stage-independent-translation-workflow.md#103-本次翻译-token-上限)以接口返回的实际 Token 为准。2026-12-07 确认默认每轮 1000 万 Token，再次开始时重新计数。源码只做了静态审阅。
+
 - `ATC-DES-003` 的 2026-11-28 补充规定[中文原文逐条判断](./v4-five-stage-independent-translation-workflow.md#41-职责)。XML 分析按单条原文使用 60% 汉字占比门槛。源码已修改，未经运行验证。
 
 - `ATC-DES-003` 的 2026-11-27 补充为[译文编辑页](./v4-five-stage-independent-translation-workflow.md#15-已确认的入口说明)增加默认选中的“全部”范围。可跨已加载的 Mod 搜索、筛选和逐条编辑。输入的关键词通过回车或“搜索”按钮提交。源码已修改，未经运行验证。
+
+- `ATC-DES-003` 的 2026-12-14 补充在[译文编辑页](./v4-five-stage-independent-translation-workflow.md#15-已确认的入口说明)增加“替换”与 Ctrl+H。按左侧的 Mod 范围预览并保存对已有译文的批量修改。源码已修改，未经运行验证。
 
 - [界面控件样式](../standards/ui-controls.md) 的 2026-11-27 补充统一两态开关的开启、关闭和禁用样式，并将“常用与界面显示”的五项分为五行。源码已修改，未经运行验证。
 

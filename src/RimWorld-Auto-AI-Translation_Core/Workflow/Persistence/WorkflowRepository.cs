@@ -949,6 +949,23 @@ namespace AutoTranslator_Core.Workflow.Persistence
             return page;
         }
 
+        private const string EditorCandidateSelectSql = "SELECT Candidates.*, Mods.package_id AS package_id, " +
+            "COALESCE(TranslationResults.translation_state,0) AS translation_state, " +
+            "COALESCE(TranslationResults.translation_origin,0) AS translation_origin, " +
+            "COALESCE(TranslationResults.translation_text,'') AS translation_text, " +
+            "COALESCE(TranslationResults.translation_hash,'') AS translation_hash, " +
+            "COALESCE(TranslationResults.source_text_hash_at_translation,'') AS source_text_hash_at_translation, " +
+            "COALESCE(TranslationResults.source_package_id,'') AS translation_source_package_id, " +
+            "COALESCE(TranslationResults.source_file_relative_path,'') AS translation_source_file_relative_path, " +
+            "COALESCE(TranslationResults.source_entry_key,'') AS translation_source_entry_key, " +
+            "COALESCE(TranslationResults.managed_output_file,'') AS translation_file_relative_path, " +
+            "COALESCE(NULLIF(TranslationResults.managed_output_key,''),Candidates.output_entry_key,'') AS translation_entry_key, " +
+            "COALESCE(TranslationResults.validation_status,'') AS validation_status, " +
+            "COALESCE(TranslationResults.error_text,'') AS translation_error, " +
+            "COALESCE(TranslationResults.last_sync_status,'') AS last_sync_status, " +
+            "COALESCE(TranslationResults.last_sync_error,'') AS last_sync_error, " +
+            "COALESCE(TranslationResults.last_synced_utc,'') AS last_synced_utc";
+
         public CandidatePage GetEditorCandidatePage(
             string modIdentity,
             string targetLanguage,
@@ -965,6 +982,83 @@ namespace AutoTranslator_Core.Workflow.Persistence
             if (searchAllMods && allModIdentities.Count == 0) return page;
             offset = Math.Max(0, offset);
             limit = Math.Max(1, Math.Min(1000, limit));
+            string where = GetEditorCandidateFilterSql(search, classification, translationFilter,
+                requireManualClassification, searchAllMods);
+
+            using (DbConnection connection = _connections.OpenConnection())
+            {
+                if (searchAllMods)
+                    CreateAndFillTemporarySelection(
+                        connection, SelectedWorkflowModsTable, ModIdentityColumn, allModIdentities);
+                string queryModIdentity = searchAllMods ? null : modIdentity ?? string.Empty;
+                using (DbCommand count = connection.CreateCommand())
+                {
+                    count.CommandText = "SELECT COUNT(*)" + where;
+                    AddEditorCandidateParameters(count, queryModIdentity, targetLanguage, search, classification);
+                    page.TotalCount = Convert.ToInt32(count.ExecuteScalar());
+                }
+                if (offset >= page.TotalCount) return page;
+                using (DbCommand command = connection.CreateCommand())
+                {
+                    command.CommandText = EditorCandidateSelectSql + where +
+                        " ORDER BY " + (searchAllMods ? "Candidates.mod_identity, " : string.Empty) +
+                        @"Candidates.source_domain, Candidates.source_file_relative_path,
+                            Candidates.source_line_number, Candidates.logical_locator, Candidates.candidate_id
+                            LIMIT @limit OFFSET @offset;";
+                    AddEditorCandidateParameters(command, queryModIdentity, targetLanguage, search, classification);
+                    Add(command, "@limit", limit);
+                    Add(command, "@offset", offset);
+                    using (DbDataReader reader = command.ExecuteReader())
+                        while (reader.Read()) page.Candidates.Add(ReadCandidate(reader));
+                }
+            }
+            return page;
+        }
+
+        internal IEnumerable<CandidateRecord> GetEditorTranslationsContaining(
+            ICollection<string> modIdentities, string targetLanguage, string findText)
+        {
+            if (modIdentities.Count == 0 || string.IsNullOrEmpty(findText)) yield break;
+
+            using (DbConnection connection = _connections.OpenConnection())
+            using (DbCommand command = connection.CreateCommand())
+            {
+                CreateAndFillTemporarySelection(
+                    connection, SelectedWorkflowModsTable, ModIdentityColumn, modIdentities);
+                command.CommandText = EditorCandidateSelectSql +
+                    GetEditorCandidateFilterSql(null, null, 0, false, searchAllMods: true) +
+                    " AND " + GetTranslationCurrentSql() +
+                    " AND instr(TranslationResults.translation_text, @find_text)>0" +
+                    " ORDER BY Candidates.candidate_id;";
+                AddEditorCandidateParameters(command, null, targetLanguage, null, null);
+                Add(command, "@find_text", findText);
+                using (DbDataReader reader = command.ExecuteReader())
+                    while (reader.Read()) yield return ReadCandidate(reader);
+            }
+        }
+
+        internal List<string> GetEditorCandidateIds(string modIdentity, string targetLanguage,
+            string search, CandidateClassification? classification, int translationFilter,
+            bool requireManualClassification)
+        {
+            var ids = new List<string>();
+            using (DbConnection connection = _connections.OpenConnection())
+            using (DbCommand command = connection.CreateCommand())
+            {
+                command.CommandText = "SELECT Candidates.candidate_id" +
+                    GetEditorCandidateFilterSql(search, classification, translationFilter,
+                        requireManualClassification, searchAllMods: false) + ";";
+                AddEditorCandidateParameters(command, modIdentity, targetLanguage, search, classification);
+                using (DbDataReader reader = command.ExecuteReader())
+                    while (reader.Read()) ids.Add(reader.GetString(0));
+            }
+            return ids;
+        }
+
+        private static string GetEditorCandidateFilterSql(string search,
+            CandidateClassification? classification, int translationFilter,
+            bool requireManualClassification, bool searchAllMods)
+        {
             string effective = $@"CASE
                 WHEN ((Candidates.classification_flags >> 6) & 3) <> 0
                     THEN ((Candidates.classification_flags >> 6) & 3)
@@ -1002,53 +1096,10 @@ namespace AutoTranslator_Core.Workflow.Persistence
                 where += " AND (" + effective + ")=2" +
                          " AND COALESCE(TranslationResults.translation_state,0)=3" +
                          " AND NOT " + GetTranslationCurrentSql();
-
-            using (DbConnection connection = _connections.OpenConnection())
-            {
-                if (searchAllMods)
-                    CreateAndFillTemporarySelection(
-                        connection, SelectedWorkflowModsTable, ModIdentityColumn, allModIdentities);
-                string queryModIdentity = searchAllMods ? null : modIdentity ?? string.Empty;
-                using (DbCommand count = connection.CreateCommand())
-                {
-                    count.CommandText = "SELECT COUNT(*)" + where;
-                    AddEditorPageParameters(count, queryModIdentity, targetLanguage, search, classification);
-                    page.TotalCount = Convert.ToInt32(count.ExecuteScalar());
-                }
-                if (offset >= page.TotalCount) return page;
-                using (DbCommand command = connection.CreateCommand())
-                {
-                    command.CommandText = "SELECT Candidates.*, Mods.package_id AS package_id, " +
-                        "COALESCE(TranslationResults.translation_state,0) AS translation_state, " +
-                        "COALESCE(TranslationResults.translation_origin,0) AS translation_origin, " +
-                        "COALESCE(TranslationResults.translation_text,'') AS translation_text, " +
-                        "COALESCE(TranslationResults.translation_hash,'') AS translation_hash, " +
-                        "COALESCE(TranslationResults.source_text_hash_at_translation,'') AS source_text_hash_at_translation, " +
-                        "COALESCE(TranslationResults.source_package_id,'') AS translation_source_package_id, " +
-                        "COALESCE(TranslationResults.source_file_relative_path,'') AS translation_source_file_relative_path, " +
-                        "COALESCE(TranslationResults.source_entry_key,'') AS translation_source_entry_key, " +
-                        "COALESCE(TranslationResults.managed_output_file,'') AS translation_file_relative_path, " +
-                        "COALESCE(NULLIF(TranslationResults.managed_output_key,''),Candidates.output_entry_key,'') AS translation_entry_key, " +
-                        "COALESCE(TranslationResults.validation_status,'') AS validation_status, " +
-                        "COALESCE(TranslationResults.error_text,'') AS translation_error, " +
-                        "COALESCE(TranslationResults.last_sync_status,'') AS last_sync_status, " +
-                        "COALESCE(TranslationResults.last_sync_error,'') AS last_sync_error, " +
-                        "COALESCE(TranslationResults.last_synced_utc,'') AS last_synced_utc" + where +
-                        " ORDER BY " + (searchAllMods ? "Candidates.mod_identity, " : string.Empty) +
-                        @"Candidates.source_domain, Candidates.source_file_relative_path,
-                            Candidates.source_line_number, Candidates.logical_locator, Candidates.candidate_id
-                            LIMIT @limit OFFSET @offset;";
-                    AddEditorPageParameters(command, queryModIdentity, targetLanguage, search, classification);
-                    Add(command, "@limit", limit);
-                    Add(command, "@offset", offset);
-                    using (DbDataReader reader = command.ExecuteReader())
-                        while (reader.Read()) page.Candidates.Add(ReadCandidate(reader));
-                }
-            }
-            return page;
+            return where;
         }
 
-        private static void AddEditorPageParameters(
+        private static void AddEditorCandidateParameters(
             DbCommand command, string modIdentity, string targetLanguage, string search,
             CandidateClassification? classification)
         {

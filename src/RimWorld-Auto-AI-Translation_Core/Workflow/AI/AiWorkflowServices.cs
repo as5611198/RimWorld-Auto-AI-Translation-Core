@@ -217,6 +217,23 @@ namespace AutoTranslator_Core.Workflow.AI
             new Dictionary<string, List<string>>(StringComparer.Ordinal);
     }
 
+    internal sealed class WorkflowTokenBudgetStoppedException : Exception
+    {
+        internal WorkflowTokenBudgetStoppedException(AiStepEstimate partialResult, TranslationUsageStopReason reason)
+            : base(AutoTranslatorAPI.TranslateText(reason == TranslationUsageStopReason.TokenUsageUnavailable
+                ? "ATC_UsageBudget_MissingUsage"
+                : "ATC_ApiFailureCategory_BudgetDenied"))
+        {
+            PartialResult = partialResult;
+            State = reason == TranslationUsageStopReason.TokenUsageUnavailable
+                ? WorkflowRunState.TokenUsageUnavailable
+                : WorkflowRunState.UsageLimitReached;
+        }
+
+        internal AiStepEstimate PartialResult { get; }
+        internal WorkflowRunState State { get; }
+    }
+
     internal sealed class AiReviewApplicationSummary
     {
         public long ProducedDecisionCount { get; set; }
@@ -253,6 +270,8 @@ namespace AutoTranslator_Core.Workflow.AI
         public int PageIndex { get; set; }
         public List<CandidateRecord> Candidates { get; set; } = new List<CandidateRecord>();
         public string Prompt { get; set; } = string.Empty;
+        public string[] TranslationSources { get; set; }
+        public string TranslationLanguageFolder { get; set; }
         public int? FixedPromptCharacters { get; set; }
         public long EstimatedOutputTokens { get; set; }
         public string Sources { get; set; } = string.Empty;
@@ -267,6 +286,7 @@ namespace AutoTranslator_Core.Workflow.AI
         public AiNetworkBatch Batch { get; set; }
         public ModelInvocationResult Result { get; set; }
         public Exception Error { get; set; }
+        public bool StoppedByUsageBudget { get; set; }
     }
 
     internal static class AiPromptBatchPlanner
@@ -499,6 +519,12 @@ namespace AutoTranslator_Core.Workflow.AI
             try
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                if (TranslationUsageCoordinator.IsPausedByBudget)
+                {
+                    outcome.StoppedByUsageBudget = true;
+                    return outcome;
+                }
+
                 string batchFields = "page=" + batch.PageIndex + " batch=" + batch.BatchIndex +
                     " candidates=" + batch.Candidates.Count + " purpose=" + purpose +
                     " slot_wait_ms=" + (Stopwatch.GetTimestamp() - slotWaitStarted) * 1000 / Stopwatch.Frequency;
@@ -509,6 +535,8 @@ namespace AutoTranslator_Core.Workflow.AI
                     new ModelInvocationRequest
                     {
                         Prompt = batch.Prompt,
+                        TranslationSources = batch.TranslationSources,
+                        TranslationLanguageFolder = batch.TranslationLanguageFolder,
                         FixedPromptCharacters = batch.FixedPromptCharacters,
                         EstimatedOutputTokens = batch.EstimatedOutputTokens,
                         IsSimulation = _simulation,
@@ -534,6 +562,11 @@ namespace AutoTranslator_Core.Workflow.AI
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
                 throw;
+            }
+            catch (AutoTranslatorAPI.WorkflowModelRequestException ex)
+                when (ex.Kind == AutoTranslatorAPI.TranslationRequestFailureKind.BudgetDenied)
+            {
+                outcome.StoppedByUsageBudget = true;
             }
             catch (Exception ex)
             {
@@ -1584,26 +1617,20 @@ namespace AutoTranslator_Core.Workflow.AI
             CancellationToken cancellationToken = default(CancellationToken),
             ISet<string> recoveredTranslationIds = null)
         {
-            bool usageRunStarted = false;
-            bool completed = false;
-            try
+            if (!isSimulation)
+                _gateway.EnsureConfigured(TranslationTaskTier.Bulk);
+            AutoTranslatorSettings settings = AutoTranslatorMod.Settings;
+            long? tokenLimit = !isSimulation && settings?.EnableTranslationUsageBudget == true
+                ? (long?)settings.TranslationBudgetTokensPerRun
+                : null;
+            using (TranslationUsageCoordinator.BeginRun(tokenLimit))
             {
-                if (!isSimulation)
-                {
-                    _gateway.EnsureConfigured(TranslationTaskTier.Bulk);
-                    usageRunStarted = TranslationUsageCoordinator.BeginConfiguredWorkflowRun(
-                        "v4-ai-translation",
-                        modIdentities,
-                        WorkflowRuntimeSettings.GetTargetLanguageFolder());
-                }
                 AiStepEstimate result = await ExecuteCoreAsync(
                     modIdentities, isSimulation, options, cancellationToken, recoveredTranslationIds);
-                completed = true;
+                TranslationUsageStopReason stopReason = TranslationUsageCoordinator.StopReason;
+                if (stopReason != TranslationUsageStopReason.None)
+                    throw new WorkflowTokenBudgetStoppedException(result, stopReason);
                 return result;
-            }
-            finally
-            {
-                if (usageRunStarted) TranslationUsageCoordinator.EndRun(completed);
             }
         }
 
@@ -1770,7 +1797,7 @@ namespace AutoTranslator_Core.Workflow.AI
 
                 async Task ProcessModsAsync()
                 {
-                    while (true)
+                    while (!TranslationUsageCoordinator.IsPausedByBudget)
                     {
                         cancellationToken.ThrowIfCancellationRequested();
                         int modIndex = Interlocked.Increment(ref nextMod);
@@ -1817,7 +1844,9 @@ namespace AutoTranslator_Core.Workflow.AI
                             lock (saveGate)
                             {
                                 activeMods--;
-                                if (!cancellationToken.IsCancellationRequested) completedMods++;
+                                if (!cancellationToken.IsCancellationRequested &&
+                                    !TranslationUsageCoordinator.IsPausedByBudget)
+                                    completedMods++;
                                 ReportProgress(modIdentity);
                             }
                         }
@@ -1865,6 +1894,7 @@ namespace AutoTranslator_Core.Workflow.AI
                     debugFields: "skipped=true reason=no_translation_writes");
             }
             cancellationToken.ThrowIfCancellationRequested();
+            if (TranslationUsageCoordinator.IsPausedByBudget) return estimate;
             if (failures.Count > 0)
                 throw new WorkflowPartialFailureException(
                     "本次所选 Mod " + selectedMods.Count + " 个，实际处理 " +
@@ -1948,6 +1978,7 @@ namespace AutoTranslator_Core.Workflow.AI
             do
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                if (TranslationUsageCoordinator.IsPausedByBudget) return;
                 pageIndex++;
                 Stopwatch pageTimer = reporter.Start(
                     pageIndex == 1 ? "first_page_read" : "next_page_read",
@@ -2002,8 +2033,7 @@ namespace AutoTranslator_Core.Workflow.AI
                                 "prompt_build", "提示词构造", modIdentity,
                                 "page=" + pageIndex + " batch=" + batchIndex +
                                 " candidates=" + batch.Count);
-                            networkBatch.Prompt = BuildTranslationPrompt(batch, targetLanguage, out int fixedPromptCharacters);
-                            networkBatch.FixedPromptCharacters = fixedPromptCharacters;
+                            PrepareTranslationPrompt(networkBatch, targetLanguage);
                             long sourceBodyTokens = batch.Sum(candidate =>
                                 ApproximateTokenEstimator.Estimate(candidate.SourceText));
                             networkBatch.EstimatedOutputTokens = sourceBodyTokens +
@@ -2176,6 +2206,7 @@ namespace AutoTranslator_Core.Workflow.AI
                         requestPool, PrepareBatches(), modIdentity, "ai_translation", concurrencyLimit,
                         saveGate, SaveBatch, cancellationToken)
                         .ConfigureAwait(false);
+                    if (TranslationUsageCoordinator.IsPausedByBudget) return;
 
                     int retryTotal = retryCandidates.Count;
                     int retrySucceeded = 0;
@@ -2199,9 +2230,7 @@ namespace AutoTranslator_Core.Workflow.AI
                             };
                             try
                             {
-                                retryBatch.Prompt = BuildTranslationPrompt(
-                                    retryInput, targetLanguage, out int fixedPromptCharacters);
-                                retryBatch.FixedPromptCharacters = fixedPromptCharacters;
+                                PrepareTranslationPrompt(retryBatch, targetLanguage);
                                 retryBatch.EstimatedOutputTokens =
                                     ApproximateTokenEstimator.Estimate(retryCandidate.SourceText) + 24L;
                             }
@@ -2287,12 +2316,13 @@ namespace AutoTranslator_Core.Workflow.AI
                     await ProcessTranslationBatchesAsync(
                         requestPool, PrepareRetries(), modIdentity, "ai_translation_retry", concurrencyLimit,
                         saveGate, SaveRetry, cancellationToken).ConfigureAwait(false);
+                    if (TranslationUsageCoordinator.IsPausedByBudget) return;
                 }
-                catch
+                finally
                 {
                     lock (saveGate)
                     {
-                        if (!isSimulation)
+                        if (!isSimulation && terminalIds.Count < page.Candidates.Count)
                         {
                             foreach (var previous in page.Candidates
                                          .Where(candidate => !terminalIds.Contains(candidate.CandidateId))
@@ -2304,7 +2334,6 @@ namespace AutoTranslator_Core.Workflow.AI
                                     previous.Key.TranslationError);
                         }
                     }
-                    throw;
                 }
             } while (hasMore && cursor != null);
             reporter.Complete(
@@ -2328,6 +2357,7 @@ namespace AutoTranslator_Core.Workflow.AI
             async Task SaveNextAsync()
             {
                 AiNetworkBatchOutcome outcome = await requests.Dequeue().ConfigureAwait(false);
+                if (outcome.StoppedByUsageBudget) return;
                 lock (saveGate)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
@@ -2337,12 +2367,16 @@ namespace AutoTranslator_Core.Workflow.AI
 
             try
             {
-                foreach (AiNetworkBatch batch in batches)
+                using (IEnumerator<AiNetworkBatch> pending = batches.GetEnumerator())
                 {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    requests.Enqueue(requestPool.InvokeAsync(batch, modIdentity, requestPurpose, cancellationToken));
-                    if (requests.Count == concurrencyLimit)
-                        await SaveNextAsync().ConfigureAwait(false);
+                    while (!TranslationUsageCoordinator.IsPausedByBudget && pending.MoveNext())
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        requests.Enqueue(requestPool.InvokeAsync(
+                            pending.Current, modIdentity, requestPurpose, cancellationToken));
+                        if (requests.Count == concurrencyLimit)
+                            await SaveNextAsync().ConfigureAwait(false);
+                    }
                 }
 
                 // A Mod saves in order; other Mods can save while this one waits for a response.
@@ -2462,6 +2496,8 @@ namespace AutoTranslator_Core.Workflow.AI
                 "返回 " + output.Items.Count + " 条",
                 "batch=" + batchIndex + " returned_items=" + output.Items.Count);
             AiTranslationApplicationSummary summary = new AiTranslationApplicationSummary();
+            string promptVersion = modelResult?.ProviderName == nameof(TranslatorProvider.LibreTranslate)
+                ? string.Empty : WorkflowIdentity.AiTranslationPromptVersion;
             List<TranslationOutputWrite> writes = new List<TranslationOutputWrite>();
             for (int index = 0; index < input.Count; index++)
             {
@@ -2483,7 +2519,7 @@ namespace AutoTranslator_Core.Workflow.AI
                             modelTranslation,
                             modelResult?.ProviderName,
                             modelResult?.ModelName,
-                            WorkflowIdentity.AiTranslationPromptVersion,
+                            promptVersion,
                             aiRunId,
                             batchIndex);
                         AiReviewService.AddStepError(
@@ -2534,7 +2570,7 @@ namespace AutoTranslator_Core.Workflow.AI
                     DesiredText = write.TranslatedText,
                     AiProvider = modelResult?.ProviderName ?? string.Empty,
                     AiModel = modelResult?.ModelName ?? string.Empty,
-                    AiPromptVersion = WorkflowIdentity.AiTranslationPromptVersion,
+                    AiPromptVersion = promptVersion,
                     AiRunId = aiRunId ?? string.Empty,
                     AiBatchIndex = batchIndex
                 }).ToList();
@@ -2599,11 +2635,13 @@ namespace AutoTranslator_Core.Workflow.AI
             }
         }
 
-        private string BuildTranslationPrompt(IList<CandidateRecord> candidates, string targetLanguage,
-            out int fixedPromptCharacters)
+        private void PrepareTranslationPrompt(AiNetworkBatch batch, string targetLanguage)
         {
+            var candidates = batch.Candidates;
             StringBuilder prompt = BuildTranslationInstructions(targetLanguage, candidates.Count);
-            fixedPromptCharacters = prompt.Length;
+            batch.FixedPromptCharacters = prompt.Length;
+            batch.TranslationLanguageFolder = targetLanguage;
+            batch.TranslationSources = candidates.Select(candidate => MaskTranslationPromptTokens(candidate.SourceText)).ToArray();
             prompt.Append(ReferenceDictionaryPrompt.Build(_referenceDictionary, candidates));
             prompt.AppendLine("Input JSON:");
             prompt.Append(JsonConvert.SerializeObject(new
@@ -2613,10 +2651,10 @@ namespace AutoTranslator_Core.Workflow.AI
                     index,
                     candidate.LogicalLocator,
                     AiReviewService.ParseCompactContext(candidate.ContextJson),
-                    MaskTranslationPromptTokens(candidate.SourceText)
+                    batch.TranslationSources[index]
                 })
             }));
-            return prompt.ToString();
+            batch.Prompt = prompt.ToString();
         }
 
         private StringBuilder BuildTranslationInstructions(string targetLanguage, int itemCount)
