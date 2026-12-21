@@ -4,6 +4,12 @@
 
 An AI-assisted translation and localization manager for RimWorld. Find missing XML translations, handle hardcoded interface text, and manage existing language packs. Scan, translate, edit, and load your own translations in-game without directly modifying the original mods.
 
+## 🌐 Official Discord Community
+
+**Translate RimWorld Mods into Your Language — Automatically.** Join the official AI Translation Network Discord to discuss AI translation and localization, share translations you have permission to distribute, get setup help, and report bugs or mod compatibility issues.
+
+[Join the official Discord](https://discord.gg/nkyshWTqcE)
+
 ## 📢 Version status
 
 | Version | RimWorld | Status |

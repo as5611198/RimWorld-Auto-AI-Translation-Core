@@ -4,6 +4,12 @@
 
 專為 RimWorld 打造的 AI 補位翻譯與本地化管理模組。從缺失的 XML 譯文、寫死在程式中的介面文字，到既有漢化包的管理，讓玩家可以在遊戲內掃描、翻譯、編輯及載入自己的譯文，而不必直接修改原始 Mod。
 
+## 🌐 官方 Discord 國際社群
+
+**自動將 RimWorld 模組翻譯成你的語言。** 在 AI Translation Network 的官方國際 Discord 討論 AI 翻譯與本地化、交流可分享的譯文、取得安裝及 API 設定協助，或回報錯誤與模組相容性問題。歡迎使用繁體中文和其他語言。
+
+[加入官方 Discord](https://discord.gg/nkyshWTqcE)
+
 ## 📢 版本狀態
 
 | 版本 | RimWorld | 狀態 |
